@@ -59,6 +59,8 @@ docker pull -q caddy:2-alpine >/dev/null
 say "Job-Image bauen (dauert beim ersten Mal ein paar Minuten)"
 docker build -q -t software-factory-job:latest -f image/Dockerfile . >/dev/null
 echo "  ✓ software-factory-job:latest"
+JOB_UID=$(docker run --rm --entrypoint id software-factory-job:latest -u)
+install -d -m 700 -o "$JOB_UID" -g "$JOB_UID" "$CONF_DIR/codex"
 
 say "Befehl factory-stats einrichten"
 printf '#!/bin/sh\nexec /root/.bun/bin/bun %s/scripts/factory-stats.ts "$@"\n' "$FACTORY_DIR" > /usr/local/bin/factory-stats
@@ -79,7 +81,13 @@ systemctl enable software-factory >/dev/null 2>&1
 
 # Was fehlt noch?
 MISSING=()
-grep -qE '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=.' "$CONF_DIR/secrets.env" || MISSING+=("Claude-Login: Token in $CONF_DIR/secrets.env (siehe Anleitung)")
+PROVIDER=$(jq -r '.provider // "claude"' "$CONF_DIR/config.json")
+CODEX_AUTH_DIR=$(jq -r '.codexAuthDir // "/etc/software-factory/codex"' "$CONF_DIR/config.json")
+case "$PROVIDER" in
+  claude) grep -qE '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=.' "$CONF_DIR/secrets.env" || MISSING+=("Claude-Login: Token in $CONF_DIR/secrets.env (siehe Anleitung)") ;;
+  codex) [ -s "$CODEX_AUTH_DIR/auth.json" ] || grep -qE '^CODEX_API_KEY=.' "$CONF_DIR/secrets.env" || MISSING+=("Codex-Login: siehe docs/codex-setup.md") ;;
+  *) echo "Unbekannter Agent-Provider: $PROVIDER" >&2; exit 1 ;;
+esac
 gh auth status >/dev/null 2>&1 || MISSING+=("GitHub-Login: gh auth login -s project")
 jq -e '.repos | map(select(. != "DEIN-GITHUB-NAME/dein-repo")) | length > 0' "$CONF_DIR/config.json" >/dev/null || MISSING+=("Repo anbinden: ./scripts/add-repo.sh besitzer/repo")
 

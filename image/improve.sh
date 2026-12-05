@@ -4,7 +4,9 @@
 # Daten unter /data (nur lesend), Arbeitsordner /work.
 set -euo pipefail
 : "${REPO:?}"
-MODEL="${MODEL:-opus}"
+MODEL="${MODEL-}"
+if [ "${AGENT_PROVIDER:-claude}" = "claude" ] && [ -z "$MODEL" ]; then MODEL=opus; fi
+export MODEL
 export PHASE=improve
 
 gh auth setup-git >/dev/null
@@ -28,13 +30,8 @@ LINES=$(wc -l < /data/metrics.jsonl 2>/dev/null || echo 0)
 echo "[improve] $LINES Läufe in den Metriken, $RUNS Zusammenfassungen, Branch $BRANCH"
 
 set +e
-claude -p "Werte die bisherigen Läufe der Software Factory aus und schlage Verbesserungen vor, wie im Verbesserungs-Playbook beschrieben. Factory-Repo: $REPO (geklont unter /work/repo, Branch $BRANCH, Standard-Branch $DEFAULT_BRANCH). Daten: /data/metrics.jsonl ($LINES Läufe) und /data/runs ($RUNS Zusammenfassungen)." \
-  --append-system-prompt-file "$PLAYBOOK" \
-  --model "$MODEL" \
-  --dangerously-skip-permissions \
-  --output-format stream-json --verbose \
-  > /work/claude.jsonl 2> /work/claude.err
+printf '%s\n' "Werte die bisherigen Läufe der Software Factory aus und schlage Verbesserungen vor, wie im Verbesserungs-Playbook beschrieben. Factory-Repo: $REPO (geklont unter /work/repo, Branch $BRANCH, Standard-Branch $DEFAULT_BRANCH). Daten: /data/metrics.jsonl ($LINES Läufe) und /data/runs ($RUNS Zusammenfassungen)." > /work/improve-prompt.md
+node /factory/run-agent.mjs "$PLAYBOOK" /work/improve-prompt.md
 CODE=$?
 set -e
-tail -n 1 /work/claude.jsonl | jq -r '"Ergebnis: " + ((.result // "-") | tostring | .[0:800])' 2>/dev/null || true
 exit $CODE

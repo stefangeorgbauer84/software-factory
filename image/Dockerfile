@@ -14,6 +14,9 @@ RUN apt-get update -qq \
 
 # Playwright als globales Paket (Browser sind im Basis-Image schon vorhanden)
 RUN npm install -g playwright@1.65.0 && npm cache clean --force
+# Offizielle Codex CLI, für reproduzierbare Builds auf eine geprüfte Version festgelegt.
+ARG CODEX_VERSION=0.174.0
+RUN npm install -g @openai/codex@${CODEX_VERSION} && npm cache clean --force
 ENV NODE_PATH=/usr/lib/node_modules
 
 # Factory-Werkzeuge, Playbook und Workflow
@@ -21,6 +24,7 @@ COPY image/bin/ /usr/local/bin/
 COPY image/entrypoint.sh /factory/entrypoint.sh
 COPY image/preview.sh /factory/preview.sh
 COPY image/improve.sh /factory/improve.sh
+COPY image/agent-utils.mjs image/run-agent.mjs /factory/
 COPY playbooks/factory.md /factory/playbook.md
 COPY playbooks/improve.md /factory/improve.md
 COPY workflows/ /factory/workflows/

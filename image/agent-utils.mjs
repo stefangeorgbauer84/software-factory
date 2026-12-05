@@ -1,0 +1,50 @@
+/** Wird auch vor öffentlichen GitHub-Meldungen verwendet. */
+export function redact(text) {
+  return text
+    .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
+    .replace(/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g, "[Zugangsdaten entfernt]")
+    .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[Zugangsdaten entfernt]")
+    .replace(/((?:CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN|CODEX_API_KEY|OPENAI_API_KEY)=["']?)[^\s"',}]+/g, "$1[entfernt]")
+    .replace(/(["']?(?:access_token|refresh_token|id_token)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[entfernt]");
+}
+
+export function agentCommand(provider, { prompt, playbook, playbookPath, workflowDir, model }) {
+  if (provider === "claude") {
+    return { executable: "claude", args: ["-p", prompt,
+      "--append-system-prompt-file", playbookPath, "--add-dir", workflowDir,
+      ...(model ? ["--model", model] : []),
+      "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"], input: null };
+  }
+  if (provider !== "codex") throw new Error("Unbekannter Agent-Provider");
+  return { executable: "codex", args: ["exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
+    // Der äußere Docker-Container ist die Sandbox; keine Freigaben an einem unbeaufsichtigten TTY.
+    "--dangerously-bypass-approvals-and-sandbox",
+    "-c", `developer_instructions=${JSON.stringify(playbook)}`,
+    "--add-dir", workflowDir, "--json", ...(model ? ["--model", model] : []), "-"], input: prompt };
+}
+
+export function resultCollector(provider) {
+  let claudeResult;
+  let completed = 0;
+  let failed = false;
+  let message = "";
+  let usage;
+  return {
+    accept(event) {
+      if (provider === "claude" && event.type === "result") claudeResult = event;
+      if (provider === "codex") {
+        if (event.type === "turn.completed") { completed++; usage = event.usage; }
+        if (event.type === "turn.failed" || event.type === "error") failed = true;
+        if (event.type === "item.completed" && event.item?.type === "agent_message") message = event.item.text ?? "";
+      }
+    },
+    finish(exitCode, duration) {
+      if (provider === "claude") return { ...claudeResult, type: "result", provider,
+        is_error: exitCode !== 0 || !claudeResult || !!claudeResult.is_error,
+        duration_ms: claudeResult?.duration_ms ?? duration };
+      return { type: "result", provider, is_error: exitCode !== 0 || failed || completed === 0,
+        result: message, duration_ms: duration, num_turns: completed, total_cost_usd: null, usage };
+    },
+  };
+}
