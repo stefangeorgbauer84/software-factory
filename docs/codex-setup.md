@@ -42,7 +42,7 @@ journalctl -u software-factory -n 30 --no-pager
 
 Der CLI-Adapter schreibt `agent.jsonl`, `agent.raw.jsonl` und `agent.err` in den jeweiligen Job-Ordner. Zugangsdaten werden vor dem Schreiben bereinigt. Fehlende Abschlussereignisse oder CLI-Fehler gelten nicht als Erfolg. Nicht von der CLI gemeldete Kosten bleiben unbekannt. Für bereits vorhandene Jobs liest der Runner auch alte `claude.jsonl`- und `claude.err`-Dateien.
 
-Die Codex-Version ist im Dockerfile festgeschrieben. Nach einem Versionswechsel die Tests und einen Container-Smoke-Test ausführen. Die Änderungen liegen auf dem Branch `codex/codex-provider`; Server-Updates müssen diesen Branch verwenden, solange Upstream die Erweiterung nicht enthält.
+Die Codex-Version ist im Dockerfile festgeschrieben. Nach einem Versionswechsel die Tests und einen Container-Smoke-Test ausführen. Die Änderungen liegen auf dem Branch `codex/codex-provider`; dieser ist im persönlichen Fork auch der Standardbranch, damit Verbesserungs-PRs auf dem Codex-fähigen Stand aufsetzen. Server-Updates müssen diesen Branch verwenden, solange Upstream die Erweiterung nicht enthält.
 
 ```bash
 node --test runner/*.test.ts image/*.test.mjs
