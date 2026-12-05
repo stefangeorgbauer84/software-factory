@@ -45,7 +45,7 @@ test("Gemini ist ein gültiger Anbieter mit eigener Anmeldung", () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-gem-"));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, "oauth_creds.json"), "{}", { mode: 0o600 });
-  assert.deepEqual(agentAuthArgs({ geminiAuthDir: dir }, {}, "gemini"), ["--mount", `type=bind,source=${dir},target=/home/pwuser/.gemini`]);
+  assert.deepEqual(agentAuthArgs({ geminiAuthDir: dir }, {}, "gemini"), ["--mount", `type=bind,source=${dir},target=/factory/gemini-auth,readonly`]);
 });
 
 test("Label agent:<name> wählt den Anbieter pro Issue, sonst gilt der Standard", () => {

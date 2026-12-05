@@ -8,6 +8,7 @@ type ProviderConfig = {
   codexAuthDir?: string; geminiAuthDir?: string;
 };
 const LABEL = "agent:";
+export const GEMINI_AUTH_MOUNT = "/factory/gemini-auth";
 
 function isProvider(value: unknown): value is Provider {
   return PROVIDERS.includes(value as Provider);
@@ -37,7 +38,7 @@ export function modelFor(cfg: ProviderConfig, provider: Provider): string {
 }
 
 /** Auth-Verzeichnis prüfen: echtes Verzeichnis 700 mit nicht leerer Datei 600, keine Symlinks. */
-function authMount(dir: string, file: string, target: string, label: string, setting: string): string[] {
+function authMount(dir: string, file: string, target: string, label: string, setting: string, readonly = false): string[] {
   if (!isAbsolute(dir) || dir.includes(",")) throw new Error(`${setting} muss ein absoluter Pfad ohne Komma sein`);
   try {
     const directory = lstatSync(dir);
@@ -48,7 +49,7 @@ function authMount(dir: string, file: string, target: string, label: string, set
   } catch {
     throw new Error(`${label}-Anmeldung fehlt oder hat unsichere Dateirechte (Verzeichnis 700, ${file} 600 erforderlich)`);
   }
-  return ["--mount", `type=bind,source=${dir},target=${target}`];
+  return ["--mount", `type=bind,source=${dir},target=${target}${readonly ? ",readonly" : ""}`];
 }
 
 /** Nur die Zugangsdaten des gewählten Anbieters an dessen Container geben. */
@@ -63,7 +64,9 @@ export function agentAuthArgs(cfg: ProviderConfig, env: NodeJS.ProcessEnv = proc
     return authMount(cfg.codexAuthDir ?? "/etc/software-factory/codex", "auth.json", "/home/pwuser/.codex", "Codex", "codexAuthDir");
   }
   if (env.GEMINI_API_KEY) return ["-e", "GEMINI_API_KEY"];
-  return authMount(cfg.geminiAuthDir ?? "/etc/software-factory/gemini", "oauth_creds.json", "/home/pwuser/.gemini", "Gemini", "geminiAuthDir");
+  // Nur lesend und nicht als ~/.gemini: sonst könnte ein Job Einstellungen oder Erweiterungen für spätere Jobs hinterlegen.
+  // run-agent.mjs kopiert ausschließlich oauth_creds.json in ein frisches ~/.gemini.
+  return authMount(cfg.geminiAuthDir ?? "/etc/software-factory/gemini", "oauth_creds.json", GEMINI_AUTH_MOUNT, "Gemini", "geminiAuthDir", true);
 }
 
 /** Welche Anbieter auf diesem Server angemeldet sind. */

@@ -142,3 +142,8 @@ test("Echter Gemini-Unterprozess: stdin und Ergebnisformat", () => {
   assert.equal(r.result.provider, "gemini");
   assert.equal(r.result.is_error, false);
 });
+
+test("Redaktion erfasst Google-Refresh-Tokens, Client-Secrets und escapte JSON-Felder", () => {
+  const text = redact(`1//0${"r".repeat(40)} GOCSPX-${"s".repeat(24)} {\\"refresh_token\\":\\"geheim1\\",\\"client_secret\\": \\"geheim2\\"}`);
+  for (const secret of ["rrrrrrrrrr", "ssssssssss", "geheim1", "geheim2"]) assert.ok(!text.includes(secret), text);
+});

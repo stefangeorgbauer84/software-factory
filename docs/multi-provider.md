@@ -53,6 +53,8 @@ Danach `systemctl restart software-factory` und im Journal beim Ereignis `runner
 
 - Gemini bekommt Playbook und Auftrag über stdin. Die CLI hat kein angehängtes Systemprompt, und `GEMINI_SYSTEM_MD` würde das eingebaute komplett ersetzen. Sie läuft mit `--approval-mode yolo --skip-trust --output-format stream-json`. Die Docker-Grenzen bleiben die Sandbox.
 - Erfolg nur bei `result`-Ereignis mit `status: "success"` und Exit-Code 0. Kosten bleiben unbekannt.
+- Das Gemini-Auth-Verzeichnis wird nur lesend unter `/factory/gemini-auth` eingehängt. Jeder Job kopiert ausschließlich `oauth_creds.json` in ein frisches `~/.gemini`, damit kein Job Einstellungen oder Erweiterungen für spätere Jobs hinterlegen kann. Die Anmeldedatei selbst ist im Container lesbar (wie bei Codex). Wer das vermeiden will, nimmt `GEMINI_API_KEY` mit eigenem Budget.
+- `--skip-trust` ist nötig, weil Gemini in nicht vertrauten Ordnern keinen YOLO-Modus erlaubt. Repo-eigene `.gemini`-Einstellungen werden damit geladen; sie können aber nichts, was der Agent mit Shell-Zugriff im selben Container nicht ohnehin kann.
 - Workflow-Skills landen für Codex und Gemini in `~/.agents/skills`, nicht im Auth-Mount.
 - Die Gemini-CLI-Version ist im Dockerfile festgelegt (`GEMINI_CLI_VERSION`).
 

@@ -6,9 +6,11 @@ export function redact(text) {
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
     .replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, "[Zugangsdaten entfernt]")
     .replace(/\bya29\.[0-9A-Za-z_-]{20,}/g, "[Zugangsdaten entfernt]")
+    .replace(/\b1\/\/0[0-9A-Za-z_-]{20,}/g, "[Zugangsdaten entfernt]")
+    .replace(/\bGOCSPX-[0-9A-Za-z_-]{20,}/g, "[Zugangsdaten entfernt]")
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[Zugangsdaten entfernt]")
     .replace(/((?:CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN|CODEX_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)=["']?)[^\s"',}]+/g, "$1[entfernt]")
-    .replace(/(["']?(?:access_token|refresh_token|id_token)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[entfernt]");
+    .replace(/(\\?["']?(?:access_token|refresh_token|id_token|client_secret)\\?["']?\s*[:=]\s*\\?["']?)[^\s"'\\,}]+/gi, "$1[entfernt]");
 }
 
 export function agentCommand(provider, { prompt, playbook, playbookPath, workflowDir, model }) {
