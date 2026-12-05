@@ -93,3 +93,52 @@ test("CLI-Protokollfehler und fehlende Ergebnisereignisse scheitern geschlossen"
   assert.equal(claude.run.status, 0);
   assert.equal(claude.result.total_cost_usd, 0.3);
 });
+
+test("Gemini erhält Playbook und Auftrag über stdin, läuft headless und ohne Rückfragen", () => {
+  const command = agentCommand("gemini", { ...options, model: "gemini-pro" });
+  assert.equal(command.executable, "gemini");
+  assert.ok(command.input.includes(options.playbook) && command.input.includes(options.prompt));
+  assert.ok(!command.args.includes(options.prompt) && !command.args.includes(options.playbook));
+  for (const flag of ["-p", "--skip-trust", "--include-directories"]) assert.ok(command.args.includes(flag), flag);
+  assert.equal(command.args[command.args.indexOf("--approval-mode") + 1], "yolo");
+  assert.equal(command.args[command.args.indexOf("--output-format") + 1], "stream-json");
+  assert.equal(command.args[command.args.indexOf("--model") + 1], "gemini-pro");
+  assert.ok(!agentCommand("gemini", options).args.includes("--model"));
+});
+
+test("Gemini zählt nur mit result-Ereignis status=success als Erfolg", () => {
+  assert.equal(resultCollector("gemini").finish(0, 100).is_error, true);
+  const ok = resultCollector("gemini");
+  ok.accept({ type: "message", role: "assistant", content: "fer", delta: true });
+  ok.accept({ type: "message", role: "assistant", content: "tig", delta: true });
+  ok.accept({ type: "tool_use", tool_name: "shell" });
+  ok.accept({ type: "result", status: "success", stats: { duration_ms: 42, total_tokens: 9 } });
+  const r = ok.finish(0, 100);
+  assert.equal(r.is_error, false);
+  assert.equal(r.result, "fertig");
+  assert.equal(r.num_turns, 1);
+  assert.equal(r.duration_ms, 42);
+  const bad = resultCollector("gemini");
+  bad.accept({ type: "result", status: "error" });
+  assert.equal(bad.finish(0, 100).is_error, true);
+  assert.equal(ok.finish(1, 100).is_error, true);
+});
+
+test("Redaktion erfasst Google-API-Schlüssel und OAuth-Zugriffstokens", () => {
+  const key = "AIza" + "B".repeat(35);
+  const text = redact(`key ${key} token ya29.${"c".repeat(30)} GEMINI_API_KEY=geheim`);
+  assert.ok(!text.includes(key) && !text.includes("ya29.c") && !text.includes("geheim"));
+});
+
+test("Echter Gemini-Unterprozess: stdin und Ergebnisformat", () => {
+  const r = runFake("gemini", `
+    const fs = require('node:fs');
+    fs.writeFileSync('received.txt', fs.readFileSync(0,'utf8'));
+    console.log(JSON.stringify({type:'message',role:'assistant',content:'ok',delta:true}));
+    console.log(JSON.stringify({type:'result',status:'success',stats:{duration_ms:5}}));
+  `);
+  assert.equal(r.run.status, 0, r.run.stderr);
+  assert.ok(readFileSync(join(r.work, "received.txt"), "utf8").includes(options.prompt));
+  assert.equal(r.result.provider, "gemini");
+  assert.equal(r.result.is_error, false);
+});

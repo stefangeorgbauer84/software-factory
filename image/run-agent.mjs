@@ -22,7 +22,7 @@ try {
   const command = agentCommand(provider, { prompt: readFileSync(promptPath, "utf8"),
     playbook: readFileSync(playbookPath, "utf8"), playbookPath, workflowDir, model: process.env.MODEL });
   if (existsSync(join(workflowDir, "skills"))) {
-    const skills = join(process.env.HOME, provider === "codex" ? ".agents" : ".claude", "skills");
+    const skills = join(process.env.HOME, provider === "claude" ? ".claude" : ".agents", "skills");
     mkdirSync(skills, { recursive: true });
     cpSync(join(workflowDir, "skills"), skills, { recursive: true });
   }

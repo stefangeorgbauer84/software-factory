@@ -1,0 +1,59 @@
+# Drei Agenten: Claude, Codex, Gemini
+
+Der Runner kennt drei Anbieter. `provider` in `/etc/software-factory/config.json` ist der Standard; jedes Issue kann ihn mit einem Label überschreiben:
+
+| Label | Agent im Container |
+|---|---|
+| `agent:claude` | Claude Code |
+| `agent:codex` | Codex CLI |
+| `agent:gemini` | Gemini CLI (Google, gleiche Modellfamilie wie Antigravity) |
+
+Ohne Label gilt `provider`. Unbekannte `agent:`-Labels werden ignoriert. Der Verbesserungs-Lauf nutzt immer den Standard-Anbieter.
+
+Antigravity selbst ist eine IDE ohne Kommandozeilenmodus und läuft deshalb lokal (Specs schreiben, Board steuern). Auf dem Server übernimmt die Gemini CLI diese Rolle.
+
+## Konfiguration
+
+```json
+{
+  "provider": "codex",
+  "model": "",
+  "models": { "claude": "opus", "gemini": "" },
+  "codexAuthDir": "/etc/software-factory/codex",
+  "geminiAuthDir": "/etc/software-factory/gemini"
+}
+```
+
+`model` gilt nur für den Standard-Anbieter, `models.<anbieter>` für alle. Leer heißt: Vorgabe der jeweiligen CLI. Ohne Angabe nimmt Claude `opus`.
+
+Beim Start schreibt der Runner `available` ins Protokoll, also welche Anbieter angemeldet sind. Fehlt die Anmeldung für einen per Label gewählten Anbieter, setzt die Factory das Issue auf `failed` und erklärt es im Kommentar. Nach Label-Korrektur oder Anmeldung genügt ein Kommentar für den neuen Versuch.
+
+## Anmeldungen (Zugangsdaten nie im Chat oder in Issues teilen)
+
+**Claude:** lokal `claude setup-token` ausführen, das Ergebnis selbst als `CLAUDE_CODE_OAUTH_TOKEN=<token>` in `/etc/software-factory/secrets.env` eintragen.
+
+**Codex:** siehe `docs/codex-setup.md`.
+
+**Gemini**, eine der beiden Varianten:
+
+- API-Key aus Google AI Studio als `GEMINI_API_KEY=<key>` in `secrets.env` (API-Abrechnung).
+- Google-Konto: Anmeldung direkt im Container, Browser-Freigabe selbst durchführen:
+
+  ```bash
+  docker run --rm -it \
+    --mount type=bind,source=/etc/software-factory/gemini,target=/home/pwuser/.gemini \
+    --entrypoint gemini software-factory-job:latest
+  ```
+
+  Im Dialog „Login with Google“ wählen, danach mit `/quit` beenden. Prüfen: `oauth_creds.json` vorhanden, Rechte `600`, Verzeichnis `700`.
+
+Danach `systemctl restart software-factory` und im Journal beim Ereignis `runner:started` das Feld `available` prüfen.
+
+## Technik
+
+- Gemini bekommt Playbook und Auftrag über stdin. Die CLI hat kein angehängtes Systemprompt, und `GEMINI_SYSTEM_MD` würde das eingebaute komplett ersetzen. Sie läuft mit `--approval-mode yolo --skip-trust --output-format stream-json`. Die Docker-Grenzen bleiben die Sandbox.
+- Erfolg nur bei `result`-Ereignis mit `status: "success"` und Exit-Code 0. Kosten bleiben unbekannt.
+- Workflow-Skills landen für Codex und Gemini in `~/.agents/skills`, nicht im Auth-Mount.
+- Die Gemini-CLI-Version ist im Dockerfile festgelegt (`GEMINI_CLI_VERSION`).
+
+Tests: `node --test runner/*.test.ts image/*.test.mjs`

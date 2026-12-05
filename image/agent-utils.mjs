@@ -4,8 +4,10 @@ export function redact(text) {
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
     .replace(/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g, "[Zugangsdaten entfernt]")
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
+    .replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, "[Zugangsdaten entfernt]")
+    .replace(/\bya29\.[0-9A-Za-z_-]{20,}/g, "[Zugangsdaten entfernt]")
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[Zugangsdaten entfernt]")
-    .replace(/((?:CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN|CODEX_API_KEY|OPENAI_API_KEY)=["']?)[^\s"',}]+/g, "$1[entfernt]")
+    .replace(/((?:CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN|CODEX_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)=["']?)[^\s"',}]+/g, "$1[entfernt]")
     .replace(/(["']?(?:access_token|refresh_token|id_token)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[entfernt]");
 }
 
@@ -15,6 +17,14 @@ export function agentCommand(provider, { prompt, playbook, playbookPath, workflo
       "--append-system-prompt-file", playbookPath, "--add-dir", workflowDir,
       ...(model ? ["--model", model] : []),
       "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"], input: null };
+  }
+  if (provider === "gemini") {
+    // Gemini CLI kennt kein angehängtes Systemprompt (GEMINI_SYSTEM_MD ersetzt das eingebaute komplett).
+    // Playbook und Auftrag kommen daher über stdin; -p erzwingt den nicht interaktiven Modus und wird angehängt.
+    return { executable: "gemini", args: ["--skip-trust", "--approval-mode", "yolo", "--output-format", "stream-json",
+      "--include-directories", workflowDir, ...(model ? ["--model", model] : []),
+      "-p", "Arbeite den obigen Auftrag nach den Factory-Regeln vollständig ab."],
+      input: `# Factory-Regeln\n\n${playbook}\n\n# Auftrag\n\n${prompt}\n` };
   }
   if (provider !== "codex") throw new Error("Unbekannter Agent-Provider");
   return { executable: "codex", args: ["exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
@@ -30,9 +40,15 @@ export function resultCollector(provider) {
   let failed = false;
   let message = "";
   let usage;
+  let geminiResult;
   return {
     accept(event) {
       if (provider === "claude" && event.type === "result") claudeResult = event;
+      if (provider === "gemini") {
+        if (event.type === "result") geminiResult = event;
+        if (event.type === "message" && event.role === "assistant") message = event.delta ? message + (event.content ?? "") : (event.content ?? "");
+        if (event.type === "tool_use") completed++;
+      }
       if (provider === "codex") {
         if (event.type === "turn.completed") { completed++; usage = event.usage; }
         if (event.type === "turn.failed" || event.type === "error") failed = true;
@@ -43,6 +59,10 @@ export function resultCollector(provider) {
       if (provider === "claude") return { ...claudeResult, type: "result", provider,
         is_error: exitCode !== 0 || !claudeResult || !!claudeResult.is_error,
         duration_ms: claudeResult?.duration_ms ?? duration };
+      if (provider === "gemini") return { type: "result", provider,
+        is_error: exitCode !== 0 || !geminiResult || geminiResult.status !== "success",
+        result: message, duration_ms: geminiResult?.stats?.duration_ms ?? duration, num_turns: completed,
+        total_cost_usd: null, usage: geminiResult?.stats };
       return { type: "result", provider, is_error: exitCode !== 0 || failed || completed === 0,
         result: message, duration_ms: duration, num_turns: completed, total_cost_usd: null, usage };
     },
