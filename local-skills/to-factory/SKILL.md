@@ -36,7 +36,7 @@ disable-model-invocation: true
 
      _Die Spec ist der Vertrag. Die Factory baut danach und meldet sich hier bei Fragen._
      ```
-   - Label sicherstellen (legt es an, falls im Repo noch nicht vorhanden): `gh label create "agent:<du>" --color 5319e7 --description "Agent für die Factory" --force`
+   - Label sicherstellen (legt es an, falls im Repo noch nicht vorhanden): `gh label list --search "agent:<du>" --json name --jq '.[].name' | grep -qx "agent:<du>" || gh label create "agent:<du>" --color 5319e7 --description "Agent für die Factory"`
    - Befehl: `gh issue create --label factory --label "agent:<du>" --title "…" --body-file <datei>`
    - `features/INDEX.md` hier **nicht** ändern. Den Status pflegt ab jetzt die Factory in ihrem Branch.
 

@@ -355,22 +355,24 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
   return tag;
 }
 
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
-  const provider = providerFor(cfg, issue);
-  const model = modelFor(cfg, provider);
+/** Startet den Container; false, wenn kein Job gestartet wurde (dann belegt das Issue keinen Platz). */
+async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string): Promise<boolean> {
+  let provider: Provider = providerOf(cfg);
   let authArgs: string[];
   try {
+    provider = providerFor(cfg, issue);
     authArgs = agentAuthArgs(cfg, process.env, provider);
   } catch (e) {
     // Fehlende Anmeldung für den per Label gewählten Anbieter: nicht jede Runde neu versuchen, sondern melden.
-    log("job:auth-missing", { repo, issue: issue.number, phase, provider, error: String(e) });
+    log("job:provider-error", { repo, issue: issue.number, phase, provider, error: String(e) });
     await setStage(repo, issue, "failed");
     await syncBoard(cfg, issue.url, "failed");
     await comment(repo, issue.number, `failed:${phase}`,
-      `❌ Der Anbieter \`${provider}\` ist auf dem Server nicht angemeldet (${String(e).replace(/^Error: /, "")}). ` +
-      `Label \`agent:${provider}\` entfernen oder Anmeldung einrichten, dann hier kommentieren, um es erneut zu versuchen.`);
-    return;
+      `❌ Agent-Auswahl nicht möglich: ${String(e).replace(/^Error: /, "")}. ` +
+      `\`agent:\`-Label korrigieren oder Anmeldung einrichten, dann hier kommentieren, um es erneut zu versuchen.`);
+    return false;
   }
+  const model = modelFor(cfg, provider);
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
@@ -405,6 +407,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
   log("job:started", { repo, issue: issue.number, phase, mode, provider, model, container: name });
+  return true;
 }
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
@@ -751,16 +754,17 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (slots.free <= 0) continue;
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
 
+    let started: boolean;
     if (phase === "accept") {
       if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
       const reworks = reworksSinceApproval(issue);
       const last = reworks >= cfg.maxReworks;
-      await launch(cfg, repo, issue, "accept", mode, prUrl,
+      started = await launch(cfg, repo, issue, "accept", mode, prUrl,
         `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`);
     } else {
-      await launch(cfg, repo, issue, phase, mode, prUrl);
+      started = await launch(cfg, repo, issue, phase, mode, prUrl);
     }
-    slots.free--;
+    if (started) slots.free--;
   }
 
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));

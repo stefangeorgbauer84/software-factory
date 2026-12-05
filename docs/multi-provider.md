@@ -8,7 +8,9 @@ Der Runner kennt drei Anbieter. `provider` in `/etc/software-factory/config.json
 | `agent:codex` | Codex CLI |
 | `agent:gemini` | Gemini CLI (Google, gleiche Modellfamilie wie Antigravity) |
 
-Ohne Label gilt `provider`. Unbekannte `agent:`-Labels werden ignoriert. Der Verbesserungs-Lauf nutzt immer den Standard-Anbieter.
+Ohne Label gilt `provider`. Unbekannte `agent:`-Labels werden ignoriert. Mehrere verschiedene `agent:`-Labels setzen das Issue auf `failed` mit Hinweis. Das Label wird in jeder Phase neu gelesen: Wer es zwischen Prüfung und Bau ändert, lässt Bau und Abnahme bewusst mit dem neuen Agenten laufen.
+
+`/to-factory` setzt das Label automatisch auf den übergebenden Agenten (Claude Code `agent:claude`, Codex `agent:codex`, Antigravity `agent:gemini`). Der Verbesserungs-Lauf nutzt immer den Standard-Anbieter.
 
 Antigravity selbst ist eine IDE ohne Kommandozeilenmodus und läuft deshalb lokal (Specs schreiben, Board steuern). Auf dem Server übernimmt die Gemini CLI diese Rolle.
 

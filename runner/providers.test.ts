@@ -54,6 +54,8 @@ test("Label agent:<name> wählt den Anbieter pro Issue, sonst gilt der Standard"
   assert.equal(providerFor({ provider: "codex" }, issue("factory", "agent:claude")), "claude");
   assert.equal(providerFor({}, issue("Agent:Gemini")), "gemini");
   assert.equal(providerFor({ provider: "codex" }, issue("agent:falsch")), "codex");
+  assert.equal(providerFor({}, issue("agent:codex", "Agent:Codex")), "codex");
+  assert.throws(() => providerFor({}, issue("agent:claude", "agent:gemini")), /mehrere Agent-Labels/);
 });
 
 test("Modell je Anbieter: models schlägt model, model gilt nur für den Standard", () => {

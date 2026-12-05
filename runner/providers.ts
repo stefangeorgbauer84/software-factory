@@ -21,13 +21,16 @@ export function providerOf(cfg: ProviderConfig): Provider {
   return provider;
 }
 
-/** Anbieter für ein Issue: Label `agent:<name>` gewinnt, sonst der Standard. Unbekannte Labels zählen nicht. */
+/** Anbieter für ein Issue: Label `agent:<name>` gewinnt, sonst der Standard. Unbekannte Labels zählen nicht,
+ * mehrere verschiedene gültige Labels sind ein Fehler (die Reihenfolge auf GitHub ist nicht steuerbar). */
 export function providerFor(cfg: ProviderConfig, issue: { labels: { name: string }[] }): Provider {
+  const chosen = new Set<Provider>();
   for (const { name } of issue.labels) {
     const value = name.toLowerCase().startsWith(LABEL) ? name.slice(LABEL.length).trim().toLowerCase() : "";
-    if (isProvider(value)) return value;
+    if (isProvider(value)) chosen.add(value);
   }
-  return providerOf(cfg);
+  if (chosen.size > 1) throw new Error(`mehrere Agent-Labels gesetzt (${[...chosen].map((p) => LABEL + p).join(", ")}), bitte nur eines`);
+  return chosen.size ? [...chosen][0] : providerOf(cfg);
 }
 
 /** Modell je Anbieter: `models.<provider>`, sonst `model` für den Standard-Anbieter, sonst die CLI-Vorgabe. */
