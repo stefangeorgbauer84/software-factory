@@ -228,3 +228,21 @@ test("Fehlerkommentar enthält keine Server-Dateien und keine Tokens", async () 
   const posted = calls.map((x) => x.stdin).join("\n");
   assert.ok(!posted.includes("GEHEIM"));
 });
+
+test("Codex-Ergebnisformat wird gelesen und Anbieter sowie Modell bleiben dem Job zugeordnet", async () => {
+  const config = cfg({ provider: "claude", model: "opus" });
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "status.json"), '{"status":"review"}');
+  writeFileSync(join(dir, "agent.jsonl"), result({ provider: "codex", total_cost_usd: null }));
+  // Ein alter Fehler darf ein neues gültiges Agent-Ergebnis nicht überlagern.
+  writeFileSync(join(dir, "claude.jsonl"), result({ is_error: true }));
+  await finish(config, { name: "x", repo: "a/b", issue: 7, phase: "accept", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 0,
+    provider: "codex", model: "codex-model" });
+  const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
+  assert.equal(metric.status, "review");
+  assert.equal(metric.provider, "codex");
+  assert.equal(metric.model, "codex-model");
+  assert.equal(metric.costUsd, null);
+});
