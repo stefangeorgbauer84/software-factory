@@ -3,7 +3,6 @@ name: to-factory
 description: Hand an approved feature spec to the Software Factory by creating a GitHub issue with the factory label that points to the spec. Use after /write-spec, once the spec is committed and pushed.
 argument-hint: "PROJ-X"
 user-invocable: true
-disable-model-invocation: true
 ---
 
 # An die Software Factory übergeben
