@@ -40,6 +40,8 @@ RUN curl -fsSL https://claude.ai/install.sh | bash
 # Python-Projekte: uv (verwaltet Python-Versionen und Pakete selbst)
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 ENV PATH=/home/pwuser/.local/bin:$PATH
+# IPv4 priorisieren (verhindert Hänger der Gemini CLI auf IPv6-Routen im Container)
+ENV NODE_OPTIONS=--dns-result-order=ipv4first
 
 WORKDIR /work
 ENTRYPOINT ["/factory/entrypoint.sh"]
