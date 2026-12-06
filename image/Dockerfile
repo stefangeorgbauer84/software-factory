@@ -1,5 +1,5 @@
 # Job-Image: Jeder Factory-Job läuft in einem eigenen Container aus diesem Image.
-# Enthält Claude Code, GitHub CLI, git, Node und einen Chromium für Screenshots/E2E-Tests.
+# Enthält Claude Code, Codex CLI, Gemini CLI, GitHub CLI, git, Node und einen Chromium für Screenshots/E2E-Tests.
 FROM mcr.microsoft.com/playwright:v1.65.0-noble
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -17,6 +17,9 @@ RUN npm install -g playwright@1.65.0 && npm cache clean --force
 # Offizielle Codex CLI, für reproduzierbare Builds auf eine geprüfte Version festgelegt.
 ARG CODEX_VERSION=0.174.0
 RUN npm install -g @openai/codex@${CODEX_VERSION} && npm cache clean --force
+# Offizielle Gemini CLI (Google, gleiche Modellfamilie wie Antigravity), ebenfalls festgelegt.
+ARG GEMINI_CLI_VERSION=0.70.0
+RUN npm install -g @google/gemini-cli@${GEMINI_CLI_VERSION} && npm cache clean --force
 ENV NODE_PATH=/usr/lib/node_modules
 
 # Factory-Werkzeuge, Playbook und Workflow

@@ -8,7 +8,7 @@ import {
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
 import { join } from "node:path";
-import { agentAuthArgs, providerOf, type Provider } from "./providers.ts";
+import { agentAuthArgs, availableProviders, modelFor, providerFor, providerOf, type Provider } from "./providers.ts";
 import { redact as redactAgentText } from "../image/agent-utils.mjs";
 
 export type Config = {
@@ -16,8 +16,12 @@ export type Config = {
   label: string;
   /** Wie viele Agent-Läufe gleichzeitig, über alle Phasen und Repos (Prüfung, Bau, Abnahme, Verbesserung) */
   maxParallel: number;
+  /** Standard-Anbieter. Pro Issue überschreibbar mit Label `agent:claude`, `agent:codex` oder `agent:gemini`. */
   provider?: Provider;
+  /** Modell je Anbieter; `model` gilt nur für den Standard-Anbieter. Leer = Vorgabe der CLI. */
+  models?: Partial<Record<Provider, string>>;
   codexAuthDir?: string;
+  geminiAuthDir?: string;
   model: string;
   workflow: string;
   pollSeconds: number;
@@ -78,7 +82,7 @@ export function loadConfig(path = CONFIG_PATH): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
   providerOf(c);
   return {
-    label: "factory", maxParallel: 2, model: c.provider === "codex" ? "" : "opus", workflow: "starter-kit", pollSeconds: 60,
+    label: "factory", maxParallel: 2, model: modelFor({ ...c, model: undefined }, providerOf(c)), workflow: "starter-kit", pollSeconds: 60,
     jobTimeoutMinutes: 90, image: "software-factory-job:latest", dataDir: "/var/lib/software-factory",
     containerMemory: "3g", maxReworks: 2, ...c,
   };
@@ -351,9 +355,24 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
   return tag;
 }
 
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
-  const authArgs = agentAuthArgs(cfg);
-  const provider = providerOf(cfg);
+/** Startet den Container; false, wenn kein Job gestartet wurde (dann belegt das Issue keinen Platz). */
+async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string): Promise<boolean> {
+  let provider: Provider = providerOf(cfg);
+  let authArgs: string[];
+  try {
+    provider = providerFor(cfg, issue);
+    authArgs = agentAuthArgs(cfg, process.env, provider);
+  } catch (e) {
+    // Fehlende Anmeldung für den per Label gewählten Anbieter: nicht jede Runde neu versuchen, sondern melden.
+    log("job:provider-error", { repo, issue: issue.number, phase, provider, error: String(e) });
+    await setStage(repo, issue, "failed");
+    await syncBoard(cfg, issue.url, "failed");
+    await comment(repo, issue.number, `failed:${phase}`,
+      `❌ Agent-Auswahl nicht möglich: ${String(e).replace(/^Error: /, "")}. ` +
+      `\`agent:\`-Label korrigieren oder Anmeldung einrichten, dann hier kommentieren, um es erneut zu versuchen.`);
+    return false;
+  }
+  const model = modelFor(cfg, provider);
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
@@ -379,15 +398,16 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await docker([
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`,
-    "--label", `sf.provider=${provider}`, "--label", `sf.model=${cfg.model}`,
+    "--label", `sf.provider=${provider}`, "--label", `sf.model=${model}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `MODEL=${model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", `AGENT_PROVIDER=${provider}`, "-e", "GH_TOKEN", ...authArgs,
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
-  log("job:started", { repo, issue: issue.number, phase, mode, provider, container: name });
+  log("job:started", { repo, issue: issue.number, phase, mode, provider, model, container: name });
+  return true;
 }
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
@@ -734,16 +754,17 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (slots.free <= 0) continue;
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
 
+    let started: boolean;
     if (phase === "accept") {
       if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
       const reworks = reworksSinceApproval(issue);
       const last = reworks >= cfg.maxReworks;
-      await launch(cfg, repo, issue, "accept", mode, prUrl,
+      started = await launch(cfg, repo, issue, "accept", mode, prUrl,
         `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`);
     } else {
-      await launch(cfg, repo, issue, phase, mode, prUrl);
+      started = await launch(cfg, repo, issue, phase, mode, prUrl);
     }
-    slots.free--;
+    if (started) slots.free--;
   }
 
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
@@ -798,7 +819,7 @@ async function main() {
   log("runner:started", {
     login: FACTORY_LOGIN, allowedUsers: cfg.allowedUsers ?? [],
     preview: cfg.preview ? previewLink(cfg, 1).replace(/:4001$/, ":4001…") : "aus",
-    containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, provider: providerOf(cfg), model: cfg.model, workflow: cfg.workflow,
+    containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, provider: providerOf(cfg), available: availableProviders(cfg), model: cfg.model, workflow: cfg.workflow,
   });
   while (true) {
     try {

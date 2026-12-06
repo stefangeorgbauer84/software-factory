@@ -61,6 +61,7 @@ docker build -q -t software-factory-job:latest -f image/Dockerfile . >/dev/null
 echo "  ✓ software-factory-job:latest"
 JOB_UID=$(docker run --rm --entrypoint id software-factory-job:latest -u)
 install -d -m 700 -o "$JOB_UID" -g "$JOB_UID" "$CONF_DIR/codex"
+install -d -m 700 -o "$JOB_UID" -g "$JOB_UID" "$CONF_DIR/gemini"
 
 say "Befehl factory-stats einrichten"
 printf '#!/bin/sh\nexec /root/.bun/bin/bun %s/scripts/factory-stats.ts "$@"\n' "$FACTORY_DIR" > /usr/local/bin/factory-stats
@@ -86,6 +87,8 @@ CODEX_AUTH_DIR=$(jq -r '.codexAuthDir // "/etc/software-factory/codex"' "$CONF_D
 case "$PROVIDER" in
   claude) grep -qE '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=.' "$CONF_DIR/secrets.env" || MISSING+=("Claude-Login: Token in $CONF_DIR/secrets.env (siehe Anleitung)") ;;
   codex) [ -s "$CODEX_AUTH_DIR/auth.json" ] || grep -qE '^CODEX_API_KEY=.' "$CONF_DIR/secrets.env" || MISSING+=("Codex-Login: siehe docs/codex-setup.md") ;;
+  gemini) GEMINI_AUTH_DIR=$(jq -r '.geminiAuthDir // "/etc/software-factory/gemini"' "$CONF_DIR/config.json")
+    [ -s "$GEMINI_AUTH_DIR/oauth_creds.json" ] || grep -qE '^GEMINI_API_KEY=.' "$CONF_DIR/secrets.env" || MISSING+=("Gemini-Login: siehe docs/multi-provider.md") ;;
   *) echo "Unbekannter Agent-Provider: $PROVIDER" >&2; exit 1 ;;
 esac
 gh auth status >/dev/null 2>&1 || MISSING+=("GitHub-Login: gh auth login -s project")

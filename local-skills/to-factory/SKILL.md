@@ -3,7 +3,6 @@ name: to-factory
 description: Hand an approved feature spec to the Software Factory by creating a GitHub issue with the factory label that points to the spec. Use after /write-spec, once the spec is committed and pushed.
 argument-hint: "PROJ-X"
 user-invocable: true
-disable-model-invocation: true
 ---
 
 # An die Software Factory übergeben
@@ -23,7 +22,7 @@ disable-model-invocation: true
 
 4. **Issue anlegen:**
    - Titel: `<PROJ-X>: <Feature-Name aus der Spec>`
-   - Label: `factory`
+   - Labels: `factory` und `agent:<du>`. `<du>` ist der Agent, der diesen Skill gerade ausführt: Claude Code setzt `agent:claude`, Codex `agent:codex`, Antigravity oder Gemini `agent:gemini`. Damit baut auf dem Server derselbe Anbieter, der übergeben hat. Wünscht der Nutzer ausdrücklich einen anderen Agenten, dessen Label nehmen.
    - Text:
      ```
      Spec: features/<ordner>/spec.md
@@ -36,7 +35,8 @@ disable-model-invocation: true
 
      _Die Spec ist der Vertrag. Die Factory baut danach und meldet sich hier bei Fragen._
      ```
-   - Befehl: `gh issue create --label factory --title "…" --body-file <datei>`
+   - Label sicherstellen (legt es an, falls im Repo noch nicht vorhanden): `gh label list --search "agent:<du>" --json name --jq '.[].name' | grep -qx "agent:<du>" || gh label create "agent:<du>" --color 5319e7 --description "Agent für die Factory"`
+   - Befehl: `gh issue create --label factory --label "agent:<du>" --title "…" --body-file <datei>`
    - `features/INDEX.md` hier **nicht** ändern. Den Status pflegt ab jetzt die Factory in ihrem Branch.
 
-5. **Rückmeldung an den Nutzer:** Issue-Link und der Hinweis, dass die Factory es innerhalb einer Minute übernimmt. Fortschritt über die Labels am Issue bzw. das Board.
+5. **Rückmeldung an den Nutzer:** Issue-Link und der Hinweis, dass die Factory es innerhalb einer Minute übernimmt. Fortschritt über die Labels am Issue bzw. das Board. Den gewählten Agenten nennen; das Label `agent:<name>` lässt sich am Issue jederzeit ändern.

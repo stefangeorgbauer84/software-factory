@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { chmodSync } from "node:fs";
 import { agentCommand, redact, resultCollector } from "./agent-utils.mjs";
 
 const provider = process.env.AGENT_PROVIDER ?? "claude";
@@ -21,8 +22,17 @@ writeFileSync(join(work, "agent.err"), "", { mode: 0o600 });
 try {
   const command = agentCommand(provider, { prompt: readFileSync(promptPath, "utf8"),
     playbook: readFileSync(playbookPath, "utf8"), playbookPath, workflowDir, model: process.env.MODEL });
+  // Gemini-Login: nur die Anmeldedatei in ein frisches ~/.gemini kopieren, nichts aus dem geteilten Verzeichnis übernehmen.
+  const geminiCreds = "/factory/gemini-auth/oauth_creds.json";
+  if (provider === "gemini" && !process.env.GEMINI_API_KEY && existsSync(geminiCreds)) {
+    const home = join(process.env.HOME, ".gemini");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    cpSync(geminiCreds, join(home, "oauth_creds.json"));
+    chmodSync(join(home, "oauth_creds.json"), 0o600);
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ security: { auth: { selectedType: "oauth-personal" } } }), { mode: 0o600 });
+  }
   if (existsSync(join(workflowDir, "skills"))) {
-    const skills = join(process.env.HOME, provider === "codex" ? ".agents" : ".claude", "skills");
+    const skills = join(process.env.HOME, provider === "claude" ? ".claude" : ".agents", "skills");
     mkdirSync(skills, { recursive: true });
     cpSync(join(workflowDir, "skills"), skills, { recursive: true });
   }
