@@ -22,7 +22,7 @@ user-invocable: true
 
 4. **Issue anlegen:**
    - Titel: `<PROJ-X>: <Feature-Name aus der Spec>`
-   - Labels: `factory` und `agent:<du>`. `<du>` ist der Agent, der diesen Skill gerade ausführt: Claude Code setzt `agent:claude`, Codex `agent:codex`, Antigravity oder Gemini `agent:gemini`. Damit baut auf dem Server derselbe Anbieter, der übergeben hat. Wünscht der Nutzer ausdrücklich einen anderen Agenten, dessen Label nehmen.
+   - Labels: `factory` und `agent:<du>`. `<du>` ist der Agent, der diesen Skill gerade ausführt: Claude Code setzt `agent:claude`, Codex `agent:codex`, Antigravity oder Gemini `agent:gemini`. Damit baut auf dem Server derselbe Anbieter, der übergeben hat. Wünscht der Nutzer ausdrücklich einen anderen Agenten, dessen Label nehmen. **Wichtig:** Vorher kurz prüfen, welche Anbieter auf dem VPS angemeldet sind (`factory logs 20` → `available`). Ist der eigene Anbieter auf dem Server noch nicht angemeldet, stattdessen einen dort verfügbaren Anbieter (z. B. `agent:codex`) wählen und den Nutzer kurz darauf hinweisen, damit das Issue nicht sofort auf `factory:failed` läuft.
    - Text:
      ```
      Spec: features/<ordner>/spec.md
@@ -35,6 +35,7 @@ user-invocable: true
 
      _Die Spec ist der Vertrag. Die Factory baut danach und meldet sich hier bei Fragen._
      ```
+   - Falls lokales `gh` fehlschlägt (z. B. fehlende Anmeldung oder TLS-Fehler), dieselben `gh`-Befehle mit `-R <owner/repo>` über `factory ssh 'gh ...'` ausführen.
    - Label sicherstellen (legt es an, falls im Repo noch nicht vorhanden): `gh label list --search "agent:<du>" --json name --jq '.[].name' | grep -qx "agent:<du>" || gh label create "agent:<du>" --color 5319e7 --description "Agent für die Factory"`
    - Befehl: `gh issue create --label factory --label "agent:<du>" --title "…" --body-file <datei>`
    - `features/INDEX.md` hier **nicht** ändern. Den Status pflegt ab jetzt die Factory in ihrem Branch.
