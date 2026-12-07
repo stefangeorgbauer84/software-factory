@@ -1,0 +1,39 @@
+# Accountfreie Regressionstests für Runner und Job-Image (Issue #4).
+# Läuft nur auf normalen pull_request-Events mit reinem Leserecht: keine Secrets, keine Provider-Accounts,
+# kein Docker, keine Schreib-, Release- oder Deployment-Schritte. Die Tests nutzen temporäre Git-Repos,
+# ein falsches `gh` und einen Dummy-Agenten.
+# Grenze: Der Runner läuft produktiv mit Bun; hier laufen die Tests unter Node (Type-Stripping).
+# Bun-spezifisches Verhalten (Bun.spawn wird in den Tests ersetzt) ist damit nicht abgedeckt.
+name: Regressionstests
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Shell-Syntax
+        run: for f in image/*.sh image/bin/*; do bash -n "$f" || exit 1; done
+      - name: Regressionstests
+        run: node --test runner/*.test.ts image/*.test.mjs
