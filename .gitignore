@@ -5,6 +5,6 @@ node_modules/
 *.log
 /work/
 
-# Orca per-workspace env: lokaler SSH-Schlüssel und maschinenspezifischer State
+# Orca per-workspace env: Sicherheitsnetz, falls ORCA_VM_HOME auf das Repo zeigt
 /scripts/orca-vm/.ssh/
 /scripts/orca-vm/docker-state.json

@@ -27,8 +27,13 @@ wiederholen.
 | `docker-suspend.sh` / `docker-resume.sh` | `docker stop` / `docker start` (Resume gibt neuen Port aus) |
 | `docker-destroy.sh` | `docker rm -f`, räumt den `known_hosts`-Eintrag auf |
 | `setup.sh` | `scripts.setup`: prüft git, node (>= 22.6), gh, bun |
-| `docker-state.json` | nicht geheime Verdrahtung (Image-Namen, Repo-URL); gitignored |
-| `.ssh/` | lokaler SSH-Schlüssel für die Container; gitignored |
+| `~/.config/orca-software-factory/docker-state.json` | nicht geheime Verdrahtung (Image-Namen, Repo-URL) |
+| `~/.config/orca-software-factory/ssh/` | lokaler SSH-Schlüssel für die Container |
+
+State und Schlüssel liegen pro Nutzer (`ORCA_VM_HOME`, Standard `${XDG_CONFIG_HOME:-~/.config}/orca-software-factory`)
+und nicht im Checkout. So ist egal, ob die Einrichtung in einem Worktree oder im primären Checkout lief:
+Orca führt das Rezept immer aus dem primären Checkout aus und findet denselben Stand.
+Gleichzeitige Läufe sind über einen Lock (`…/lock`) für Schlüssel und `~/.ssh/known_hosts` abgesichert.
 
 ## Zugangsdaten
 

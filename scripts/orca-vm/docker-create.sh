@@ -8,6 +8,7 @@ auth_image="$(json_value authImage)"
 [ -n "$auth_image" ] || die "Kein authImage im State. Erst docker-base-image.sh, dann docker-auth.sh start/commit."
 docker image inspect "$auth_image" >/dev/null 2>&1 || die "Image $auth_image fehlt lokal. docker-auth.sh erneut ausführen."
 repo_url="$(env_value ORCA_VM_REPO_URL repoUrl)"
+[ -n "$repo_url" ] || die "Keine Repo-URL (repoUrl im State $STATE_FILE oder ORCA_VM_REPO_URL). docker-base-image.sh erneut ausführen."
 repo_ref="$(env_value ORCA_VM_REPO_REF repoRef main)"
 project_root="$(env_value ORCA_VM_PROJECT_ROOT projectRoot /home/orca/software-factory)"
 instance="${ORCA_VM_INSTANCE_ID:-manual-$(date +%s)}"
@@ -26,9 +27,7 @@ else
   docker start "$name" >/dev/null
 fi
 
-port=""
-for _ in $(seq 1 20); do port="$(published_port "$name")"; [ -n "$port" ] && break; sleep 0.5; done
-[ -n "$port" ] || die "Kein veröffentlichter SSH-Port für $name"
+port="$(wait_for_port "$name")"
 for _ in $(seq 1 20); do docker exec "$name" test -s /etc/ssh/ssh_host_ed25519_key.pub && break; sleep 0.5; done
 record_host_key "$name" "$port"
 wait_for_ssh "$port" || die "SSH auf 127.0.0.1:$port antwortet nicht"
@@ -45,12 +44,18 @@ git_email="$(git -C "$REPO_ROOT" config user.email || true)"
 docker exec -u orca -e GN="$git_name" -e GE="$git_email" "$name" bash -c \
   '[ -z "$GN" ] || git config --global user.name "$GN"; [ -z "$GE" ] || git config --global user.email "$GE"' >&2
 
-# Repo bereitstellen; Orca legt darin den Workspace-Worktree an
+# Repo bereitstellen; Orca legt darin den Workspace-Worktree an.
+# Nur ein frischer Klon wird auf repoRef gesetzt; ein vorhandener Klon (erneutes create für
+# dieselbe Instanz) wird nur gefetcht, damit lokale Commits und Änderungen erhalten bleiben.
 docker exec -u orca -e PR="$project_root" -e RU="$repo_url" -e RR="$repo_ref" "$name" bash -lc '
   set -euo pipefail; export GIT_TERMINAL_PROMPT=0
-  [ -d "$PR/.git" ] || git clone --quiet "$RU" "$PR"
-  cd "$PR" && git fetch --quiet origin "$RR" && git checkout --quiet -B "$RR" FETCH_HEAD
-  git log -1 --format="Repo bereit: %h %s"' >&2
+  if [ -d "$PR/.git" ]; then
+    git -C "$PR" fetch --quiet origin
+  else
+    git clone --quiet "$RU" "$PR"
+    cd "$PR" && git fetch --quiet origin "$RR" && git checkout --quiet -B "$RR" FETCH_HEAD
+  fi
+  git -C "$PR" log -1 --format="Repo bereit: %h %s"' >&2
 
 created_now=0
 emit_result "$name" "$port" "$project_root"
