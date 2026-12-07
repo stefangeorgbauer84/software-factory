@@ -18,6 +18,16 @@ case "$1 $2" in
 esac
 `;
 
+// git-Hülle: reicht alles an das echte git durch; nur `git ls-remote` lässt sich für Tests mit
+// FAKE_LS_REMOTE_EXIT=<code> scheitern lassen (z. B. 128 = Netz-/Anmeldefehler nach erfolgreichem Fetch).
+const fakeGit = (realGit) => `#!/usr/bin/env bash
+if [ "$1" = ls-remote ] && [ -n "\${FAKE_LS_REMOTE_EXIT:-}" ]; then
+  echo "fatal: unable to access 'origin': simulierter Fehler" >&2
+  exit "$FAKE_LS_REMOTE_EXIT"
+fi
+exec ${JSON.stringify(realGit)} "$@"
+`;
+
 // Dummy-Agent: hält fest, dass er erreicht wurde und auf welchem Stand.
 const FAKE_AGENT = `import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -43,6 +53,9 @@ export function makeJob({ work } = {}) {
   for (const d of [home, bin, factoryDir, work]) mkdirSync(d, { recursive: true });
   writeFileSync(join(bin, "gh"), FAKE_GH);
   chmodSync(join(bin, "gh"), 0o755);
+  const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), fakeGit(realGit));
+  chmodSync(join(bin, "git"), 0o755);
   writeFileSync(join(factoryDir, "run-agent.mjs"), FAKE_AGENT);
   writeFileSync(join(factoryDir, "playbook.md"), "Playbook");
   writeFileSync(join(work, "prompt.md"), "Auftrag");

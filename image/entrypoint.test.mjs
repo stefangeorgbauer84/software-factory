@@ -146,3 +146,159 @@ test("Entrypoint hält den erreichten Schritt des aktuellen Laufs fest", () => {
   assert.deepEqual(r.state, { run: "run-neu", stage: "agent", exitCode: 0 });
   assert.equal(r.reached.run, "run-neu");
 });
+
+// ---------- Nachbesserung aus der Abnahme zu PR #5 ----------
+
+/** Alles, was ein Stopp nicht verändern darf: HEAD, Branch, Index/Baum, alle Refs, Stash. */
+function snapshot(job) {
+  return {
+    head: job.g("rev-parse", "HEAD"),
+    symbolic: job.g("rev-parse", "--symbolic-full-name", "HEAD"),
+    status: job.g("status", "--porcelain=v2", "--untracked-files=all", "--branch"),
+    refs: job.g("for-each-ref", "--format=%(refname) %(objectname)"),
+    stash: job.g("stash", "list"),
+  };
+}
+
+/** Eigener Commit auf detached HEAD, Baum und Index sauber. */
+function detachedOwnCommit(job) {
+  job.g("checkout", "-q", "--detach");
+  writeFileSync(join(job.repo, "detached.txt"), "eigene Arbeit\n");
+  job.g("add", ".");
+  job.g("commit", "-qm", "eigener detached Commit");
+  assert.equal(job.g("status", "--porcelain"), "");
+  return job.g("rev-parse", "HEAD");
+}
+
+test("4a. Sauberer detached HEAD mit eigenem Commit (ohne lokalen Job-Branch) stoppt ohne Änderung", () => {
+  const job = makeJob();
+  job.clone();
+  const own = detachedOwnCommit(job);
+  const before = snapshot(job);
+  const r = job.run();
+  assert.equal(r.code, 3, r.stderr + r.errLog);
+  assert.equal(r.reached, null, "Agent darf nicht starten");
+  assert.deepEqual(snapshot(job), before);
+  assert.equal(job.g("rev-parse", "HEAD"), own);
+  assert.match(r.errLog, /detached HEAD/);
+  assert.equal(r.state?.stage, "checkout");
+});
+
+test("4b. Sauberer detached HEAD mit eigenem Commit bei vorhandenem lokalem Job-Branch stoppt ohne Änderung", () => {
+  const job = makeJob();
+  job.clone();
+  job.g("branch", "factory/30", "origin/main");
+  const own = detachedOwnCommit(job);
+  const before = snapshot(job);
+  const r = job.run();
+  assert.equal(r.code, 3, r.stderr + r.errLog);
+  assert.equal(r.reached, null);
+  assert.deepEqual(snapshot(job), before);
+  assert.equal(job.g("rev-parse", "HEAD"), own);
+  assert.match(r.errLog, /detached HEAD/);
+});
+
+test("4c. Laufender Merge auf dem Job-Branch stoppt ohne Änderung", () => {
+  const job = makeJob();
+  job.clone();
+  job.g("checkout", "-q", "-b", "factory/30", "origin/main");
+  writeFileSync(join(job.repo, "a.txt"), "a\n");
+  job.g("add", "."); job.g("commit", "-qm", "a");
+  job.g("checkout", "-q", "-b", "seite", "origin/main");
+  writeFileSync(join(job.repo, "b.txt"), "b\n");
+  job.g("add", "."); job.g("commit", "-qm", "b");
+  job.g("checkout", "-q", "factory/30");
+  job.g("merge", "-q", "--no-commit", "--no-ff", "seite");
+  const before = snapshot(job);
+  const r = job.run();
+  assert.equal(r.code, 3, r.stderr + r.errLog);
+  assert.equal(r.reached, null);
+  assert.deepEqual(snapshot(job), before);
+  assert.match(r.errLog, /Merge-Vorgang/);
+});
+
+test("4d. Laufender Cherry-Pick mit Konflikt stoppt ohne Änderung", () => {
+  const job = makeJob();
+  job.clone();
+  job.g("checkout", "-q", "-b", "seite", "origin/main");
+  writeFileSync(join(job.repo, "README.md"), "seite\n");
+  job.g("add", "."); job.g("commit", "-qm", "seite");
+  const pick = job.g("rev-parse", "HEAD");
+  job.g("checkout", "-q", "-b", "factory/30", "origin/main");
+  writeFileSync(join(job.repo, "README.md"), "job\n");
+  job.g("add", "."); job.g("commit", "-qm", "job");
+  assert.throws(() => job.g("cherry-pick", pick));
+  const before = snapshot(job);
+  const r = job.run();
+  assert.equal(r.code, 3, r.stderr + r.errLog);
+  assert.equal(r.reached, null);
+  assert.deepEqual(snapshot(job), before);
+  assert.match(r.errLog, /Cherry-Pick-Vorgang/);
+});
+
+test("4e. Laufender Rebase (detached) stoppt mit Hinweis auf den Rebase, ohne Änderung", () => {
+  const job = makeJob();
+  job.clone();
+  job.g("checkout", "-q", "-b", "factory/30", "origin/main");
+  writeFileSync(join(job.repo, "README.md"), "job\n");
+  job.g("add", "."); job.g("commit", "-qm", "job");
+  job.pushFrom("main", "README.md", "main neu\n");
+  job.g("fetch", "-q", "origin");
+  assert.throws(() => job.g("rebase", "origin/main"));
+  const before = snapshot(job);
+  const r = job.run();
+  assert.equal(r.code, 3, r.stderr + r.errLog);
+  assert.equal(r.reached, null);
+  assert.deepEqual(snapshot(job), before);
+  assert.match(r.errLog, /Rebase/);
+});
+
+test("5a. ls-remote meldet „kein Treffer“ (Exit 2): neuer Job startet von der Basis", () => {
+  const job = makeJob();
+  job.clone();
+  const r = job.run({ FAKE_LS_REMOTE_EXIT: "2" });
+  assert.equal(r.code, 0, r.stderr + r.errLog);
+  assert.equal(r.reached.branch, "factory/30");
+  assert.equal(r.reached.head, job.g("rev-parse", "origin/main"));
+});
+
+test("5b. ls-remote-Fehler (Exit 128) bei gepushtem Job-Branch: Stopp statt Neuanfang von der Basis", () => {
+  const job = makeJob();
+  job.clone();
+  job.pushFrom("factory/30", "gepusht.txt", "remote\n");
+  const before = snapshot(job);
+  const r = job.run({ FAKE_LS_REMOTE_EXIT: "128" });
+  assert.equal(r.code, 3, r.stderr + r.errLog);
+  assert.equal(r.reached, null);
+  assert.equal(r.state?.stage, "checkout");
+  assert.match(r.errLog, /git ls-remote, Exit-Code 128/);
+  // Nur der Fetch des Entrypoints darf Remote-Refs aktualisiert haben; kein lokaler Job-Branch angelegt
+  assert.equal(job.g("rev-parse", "HEAD"), before.head);
+  assert.equal(job.g("rev-parse", "--symbolic-full-name", "HEAD"), before.symbolic);
+  assert.ok(!job.g("for-each-ref", "refs/heads").includes("factory/30"));
+});
+
+test("5c. ls-remote-Fehler (Exit 128) bei lokalem Job-Branch: Stopp, Divergenzprüfung wird nicht übersprungen", () => {
+  const job = makeJob();
+  job.clone();
+  job.g("checkout", "-q", "-b", "factory/30", "origin/main");
+  writeFileSync(join(job.repo, "lokal.txt"), "lokal\n");
+  job.g("add", "."); job.g("commit", "-qm", "lokal");
+  job.pushFrom("factory/30", "remote.txt", "remote\n"); // auseinandergelaufen
+  const local = job.g("rev-parse", "HEAD");
+  const r = job.run({ FAKE_LS_REMOTE_EXIT: "128" });
+  assert.equal(r.code, 3, r.stderr + r.errLog);
+  assert.equal(r.reached, null);
+  assert.equal(job.g("rev-parse", "factory/30"), local);
+  assert.equal(job.g("status", "--porcelain"), "");
+  assert.match(r.errLog, /Exit-Code 128/);
+});
+
+test("5d. ls-remote-Fehler in der Abnahme: Stopp statt Start vom Basis-Branch", () => {
+  const job = makeJob();
+  job.clone();
+  job.pushFrom("factory/30", "gepusht.txt", "remote\n");
+  const r = job.run({ PHASE: "accept", FAKE_LS_REMOTE_EXIT: "128" });
+  assert.equal(r.code, 3, r.stderr + r.errLog);
+  assert.equal(r.reached, null);
+});
