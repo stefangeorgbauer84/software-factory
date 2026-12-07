@@ -501,3 +501,90 @@ test("Timeout und fehlgeschlagene Pflicht-Checks lösen kein Provider-Fallback a
   assert.equal(dockerRuns().length, 0);
   assert.equal(issueComments().length, 1);
 });
+
+// ---------- Wiederanlauf nach Fehler vor dem Agentenstart (Issue #4) ----------
+
+import { makeJob } from "../image/entrypoint-fixture.mjs";
+
+test("Entrypoint-Fehler vor Agentstart: keine alten Agent-Logs, Minutes oder Turns im Ergebnis", async () => {
+  const config = cfg();
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  // Altlogs eines früheren Laufs, die beim Start nicht entfernt wurden
+  const old = { type: "result", result: "ALTLAUF-ERGEBNIS", num_turns: 42, duration_ms: 7 * 60_000, total_cost_usd: 3 };
+  writeFileSync(join(dir, "agent.jsonl"), JSON.stringify(old) + "\n");
+  writeFileSync(join(dir, "claude.jsonl"), JSON.stringify(old) + "\n");
+  writeFileSync(join(dir, "agent.err"), "ALTLAUF-STDERR\n");
+  writeFileSync(join(dir, "claude.err"), "ALTLAUF-STDERR\n");
+  writeFileSync(join(dir, "agent.raw.jsonl"), "ALTLAUF-RAW\n");
+  // Echter Entrypoint im Job-Ordner: fremder Branch mit ungesicherter Arbeit -> Abbruch beim Checkout
+  const job = makeJob({ work: dir });
+  job.clone();
+  job.g("checkout", "-q", "-b", "fremd");
+  writeFileSync(join(job.repo, "README.md"), "fremde Arbeit\n");
+  const ep = job.run({ FACTORY_RUN_ID: "run-2" });
+  assert.notEqual(ep.code, 0);
+  assert.equal(ep.reached, null);
+
+  calls.length = 0;
+  const logs = await captureLogs(() => finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "retry",
+    running: false, startedAt: "2026-12-07T20:27:34Z", finishedAt: "2026-12-07T20:27:40Z", exitCode: ep.code!, runId: "run-2",
+    provider: "claude", model: "opus" } as any));
+  const posted = issueComments().map((x) => x.stdin).join("\n");
+  assert.ok(!posted.includes("ALTLAUF"), posted);
+  assert.match(posted, /vor dem Start des Agenten/);
+  assert.match(posted, /checkout/);
+  assert.match(posted, /fremd/);
+  const finished = logs.find((e) => e.event === "job:finished");
+  assert.equal(finished.minutes, null);
+  assert.equal(finished.turns, null);
+  assert.equal(finished.costUsd, null);
+  assert.equal(finished.exitCode, ep.code);
+  assert.equal(finished.stage, "checkout");
+  const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
+  assert.equal(metric.turns, null);
+  assert.equal(metric.status, "failed");
+  // Kein Provider-Fallback wegen eines Checkout-Fehlers
+  assert.equal(dockerRuns().length, 0);
+  // Die fremde Arbeit ist unverändert
+  assert.equal(readFileSync(join(job.repo, "README.md"), "utf8"), "fremde Arbeit\n");
+});
+
+test("Ergebnis eines anderen Laufs wird nicht als aktuelles Agent-Ergebnis gewertet", async () => {
+  const config = cfg();
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "entrypoint.json"), JSON.stringify({ run: "run-2", stage: "agent", exitCode: 0 }));
+  writeFileSync(join(dir, "status.json"), '{"status":"review"}');
+  writeFileSync(join(dir, "agent.jsonl"), result({ run_id: "run-1", result: "ALTLAUF-ERGEBNIS", num_turns: 42 }));
+  calls.length = 0;
+  const logs = await captureLogs(() => finish(config, { name: "x", repo: "a/b", issue: 7, phase: "accept", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 0, runId: "run-2" } as any));
+  const finished = logs.find((e) => e.event === "job:finished");
+  assert.equal(finished.turns, null);
+  assert.ok(!issueComments().map((x) => x.stdin).join("\n").includes("ALTLAUF"));
+});
+
+test("launch vergibt eine eindeutige Lauf-ID und entfernt alle Artefakte des vorigen Laufs", async () => {
+  const config = cfg();
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  const artefacts = ["status.json", "verify.json", "verify.md", "agent.jsonl", "agent.raw.jsonl", "agent.err",
+    "claude.jsonl", "claude.err", "entrypoint.json", "entrypoint.err"];
+  for (const f of artefacts) writeFileSync(join(dir, f), "alt");
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    calls.length = 0;
+    assert.equal(await launch(config, "a/b", issue([]) as any, "build", "retry", undefined, undefined,
+      { env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" } }), true);
+    const run = dockerRuns()[0].cmd;
+    const id = run.find((a) => a.startsWith("FACTORY_RUN_ID="))?.slice("FACTORY_RUN_ID=".length);
+    assert.ok(id && /^[A-Za-z0-9-]+$/.test(id));
+    assert.ok(run.includes(`sf.run=${id}`));
+    ids.push(id!);
+  }
+  assert.notEqual(ids[0], ids[1]);
+  for (const f of artefacts) assert.equal(lstatSafe(join(dir, f)), false, `${f} wurde nicht entfernt`);
+});
+
+function lstatSafe(p: string) { try { lstatSync(p); return true; } catch { return false; } }
