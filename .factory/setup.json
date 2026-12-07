@@ -1,0 +1,7 @@
+{
+  "install": "",
+  "checks": {
+    "shell-syntax": "for f in image/*.sh image/bin/*; do bash -n \"$f\" || exit 1; done",
+    "tests": "node --test runner/*.test.ts image/*.test.mjs"
+  }
+}

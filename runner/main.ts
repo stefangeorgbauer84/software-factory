@@ -7,6 +7,7 @@ import {
   appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, readSync,
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
   agentAuthArgs, availableProviders, explicitProviderFor, modelFor,
@@ -49,7 +50,7 @@ export type Config = {
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
-type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; provider?: Provider; model?: string };
+type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; provider?: Provider; model?: string; runId?: string };
 type Phase = "check" | "build" | "accept";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
@@ -304,6 +305,7 @@ async function listContainers(): Promise<Container[]> {
       phase: (info.Config.Labels["sf.phase"] ?? "build") as Phase,
       mode: info.Config.Labels["sf.mode"] ?? "new",
       provider: info.Config.Labels["sf.provider"] ?? "claude", model: info.Config.Labels["sf.model"],
+      runId: info.Config.Labels["sf.run"] || undefined,
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
     });
@@ -386,6 +388,24 @@ function extractRawErrors(raw: string): string {
   return parts.join("\n");
 }
 
+/** Laufartefakte im Job-Ordner, die vor jedem Start entfernt werden (claude.* stammt von älteren Images). */
+const RUN_ARTEFACTS = ["status.json", "verify.json", "verify.md", "agent.jsonl", "agent.raw.jsonl", "agent.err",
+  "claude.jsonl", "claude.err", "entrypoint.json", "entrypoint.err"];
+
+type EntrypointState = { run: string; stage: string; exitCode: number | null };
+
+/**
+ * Liest, wie weit der Entrypoint dieses Laufs kam. null bei Containern ohne Lauf-ID (älterer Runner)
+ * oder älterem Image ohne entrypoint.json; dann gilt die bisherige Auswertung.
+ */
+export function entrypointStateFor(dir: string, runId?: string): EntrypointState | null {
+  if (!runId) return null;
+  const state = readJobJson(join(dir, "entrypoint.json"), 10_000);
+  if (!state || typeof state !== "object") return null;
+  if (state.run !== runId) return { run: String(state.run ?? ""), stage: "unbekannt", exitCode: null };
+  return { run: runId, stage: String(state.stage ?? "unbekannt"), exitCode: typeof state.exitCode === "number" ? state.exitCode : null };
+}
+
 /** Startet den Container; false, wenn kein Job gestartet wurde (dann belegt das Issue keinen Platz). */
 async function launch(
   cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string,
@@ -438,9 +458,9 @@ async function launch(
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
   chownSync(dir, CONTAINER_UID, CONTAINER_GID);
-  for (const f of ["status.json", "verify.json", "verify.md", "agent.jsonl", "agent.raw.jsonl", "agent.err", "claude.jsonl", "claude.err"]) {
-    rmSync(join(dir, f), { force: true });
-  }
+  // Jeder Versuch beginnt ohne Artefakte des vorigen Laufs und bekommt eine eigene Lauf-ID
+  for (const f of RUN_ARTEFACTS) rmSync(join(dir, f), { force: true });
+  const runId = `${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra));
 
   if (!opts.isFallback && phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
@@ -461,15 +481,15 @@ async function launch(
   await docker([
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`,
-    "--label", `sf.provider=${provider}`, "--label", `sf.model=${model}`,
+    "--label", `sf.provider=${provider}`, "--label", `sf.model=${model}`, "--label", `sf.run=${runId}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
     "-e", `MODEL=${model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
-    "-e", `AGENT_PROVIDER=${provider}`, "-e", "GH_TOKEN", ...authArgs,
+    "-e", `AGENT_PROVIDER=${provider}`, "-e", `FACTORY_RUN_ID=${runId}`, "-e", "GH_TOKEN", ...authArgs,
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
-  log("job:started", { repo, issue: issue.number, phase, mode, provider, model, container: name });
+  log("job:started", { repo, issue: issue.number, phase, mode, provider, model, container: name, run: runId });
   return true;
 }
 
@@ -515,9 +535,17 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
 async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.ProcessEnv = process.env) {
   const dir = jobDir(cfg, c.repo, c.issue);
   const status: { status?: string; step?: string; pr?: string; unresolved?: boolean } = readJobJson(join(dir, "status.json")) ?? {};
+  // Nur Ergebnisse genau dieses Laufs auswerten: Bricht der Entrypoint vor dem Agenten ab, gibt es kein Agent-Ergebnis,
+  // und Dateien eines früheren Laufs (andere oder fehlende Lauf-ID) zählen nicht.
+  const ep = entrypointStateFor(dir, c.runId);
+  const strict = ep !== null;
+  const agentRan = !strict || (ep.run === c.runId && ep.stage === "agent");
+  const preAgentFailure = strict && !agentRan && !reason;
   let result: any = {};
-  const tail = readJobFile(join(dir, "agent.jsonl"), 500_000) ?? readJobFile(join(dir, "claude.jsonl"), 500_000) ?? "";
+  const tail = !agentRan ? "" : strict ? readJobFile(join(dir, "agent.jsonl"), 500_000) ?? ""
+    : readJobFile(join(dir, "agent.jsonl"), 500_000) ?? readJobFile(join(dir, "claude.jsonl"), 500_000) ?? "";
   try { result = JSON.parse(tail.trim().split("\n").pop() ?? ""); } catch {}
+  if (strict && (!result || typeof result !== "object" || result.run_id !== c.runId)) result = {};
 
   const endStates: Record<Phase, string[]> = {
     check: ["approved", "question", "rejected", "failed"],
@@ -525,6 +553,11 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
     accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
   };
   let problem = reason ?? null;
+  if (preAgentFailure) {
+    problem = ep.run === c.runId
+      ? `Der Lauf wurde vor dem Start des Agenten abgebrochen (Schritt „${ep.stage}", Exit-Code ${ep.exitCode ?? c.exitCode}). Der Agent hat nicht gearbeitet.`
+      : `Der Lauf wurde vor dem Start des Agenten abgebrochen (Exit-Code ${c.exitCode}); das Startprotokoll gehört nicht zu diesem Lauf.`;
+  }
   const noResult = !problem && !(status.status && endStates[c.phase].includes(status.status));
   if (noResult) problem = "Der Lauf hat kein Ergebnis gemeldet.";
   const cliError = !problem && (c.exitCode !== 0 || result.is_error);
@@ -535,12 +568,16 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
 
   log("job:finished", {
     repo: c.repo, issue: c.issue, phase: c.phase, provider: c.provider ?? "claude", exitCode: c.exitCode, status: metricStatus, problem,
+    run: c.runId ?? null, stage: ep?.stage ?? null,
     minutes: result.duration_ms ? Math.round(result.duration_ms / 60000) : null,
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null,
   });
-  const errFull = redact(readJobFile(join(dir, "agent.err"), 16_000) ?? readJobFile(join(dir, "claude.err"), 16_000) ?? "");
+  const errFull = redact(!agentRan
+    ? (ep?.run === c.runId ? readJobFile(join(dir, "entrypoint.err"), 16_000) ?? "" : "")
+    : strict ? readJobFile(join(dir, "agent.err"), 16_000) ?? ""
+    : readJobFile(join(dir, "agent.err"), 16_000) ?? readJobFile(join(dir, "claude.err"), 16_000) ?? "");
   const errTail = errFull.slice(-1500);
-  const rawTail = readJobFile(join(dir, "agent.raw.jsonl"), 100_000) ?? "";
+  const rawTail = agentRan ? readJobFile(join(dir, "agent.raw.jsonl"), 100_000) ?? "" : "";
   // Kurze Zusammenfassung des Laufs dauerhaft festhalten: Grundlage für den Verbesserungs-Lauf
   try {
     const runsDir = join(cfg.dataDir, "runs");
@@ -573,7 +610,8 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
     let explicitError = false;
     try { explicit = explicitProviderFor(issue); } catch { explicitError = true; }
 
-    const eligibleError = !reason && (noResult || cliError);
+    // Abbrüche vor dem Agentenstart (z. B. Checkout) sind kein Anbieterproblem: kein Fallback
+    const eligibleError = !reason && !preAgentFailure && (noResult || cliError);
     const errorText = [
       typeof result.result === "string" ? result.result : "",
       typeof result.error === "string" ? result.error : result.error ? JSON.stringify(result.error) : "",

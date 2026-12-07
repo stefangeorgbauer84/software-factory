@@ -121,7 +121,9 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für den Runner: `node --test runner/main.test.ts` (Node 22.6+, ohne GitHub und Docker).
+Tests für Runner und Job-Image: `node --test runner/*.test.ts image/*.test.mjs` (Node 22.6+, nur git und bash, ohne GitHub, Docker und Tokens).
+
+**Erneute Versuche:** Ein neuer Lauf übernimmt einen vorhandenen lokalen Job-Branch (`factory/<nummer>`) samt ungepushter Commits und ungesicherter Änderungen, statt ihn auf den Standard-Branch zurückzusetzen. Liegen ungesicherte Änderungen auf einem anderen Branch oder sind lokaler und gepushter Stand auseinandergelaufen, stoppt der Lauf vor dem Agenten, ohne etwas zu verändern, und meldet das im Issue. Jeder Lauf hat eine eigene Lauf-ID; Logs früherer Läufe werden nie als Ergebnis gewertet.
 
 ## Lizenz
 

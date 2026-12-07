@@ -91,7 +91,7 @@ test("3. Schmutziger Baum auf fremdem Branch wird ohne Datenverlust und mit klar
   assert.equal(readFileSync(join(job.repo, "README.md"), "utf8"), "fremde Arbeit\n");
   assert.equal(readFileSync(join(job.repo, "fremd-neu.txt"), "utf8"), "untracked\n");
   assert.equal(job.g("stash", "list"), "");
-  assert.match(r.errLog, /fremd/);
+  assert.match(r.errLog, /Branch "fremd", erwartet war "factory\/30"/);
   assert.match(r.errLog, /factory\/30/);
   assert.equal(r.state?.stage, "checkout");
   assert.equal(r.state?.run, "run-neu");

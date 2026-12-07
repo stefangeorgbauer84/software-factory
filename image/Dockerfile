@@ -24,14 +24,14 @@ ENV NODE_PATH=/usr/lib/node_modules
 
 # Factory-Werkzeuge, Playbook und Workflow
 COPY image/bin/ /usr/local/bin/
-COPY image/entrypoint.sh /factory/entrypoint.sh
+COPY image/entrypoint.sh image/checkout-branch.sh /factory/
 COPY image/preview.sh /factory/preview.sh
 COPY image/improve.sh /factory/improve.sh
 COPY image/agent-utils.mjs image/run-agent.mjs /factory/
 COPY playbooks/factory.md /factory/playbook.md
 COPY playbooks/improve.md /factory/improve.md
 COPY workflows/ /factory/workflows/
-RUN chmod +x /usr/local/bin/factory-* /factory/entrypoint.sh /factory/preview.sh /factory/improve.sh
+RUN chmod +x /usr/local/bin/factory-* /factory/entrypoint.sh /factory/checkout-branch.sh /factory/preview.sh /factory/improve.sh
 
 # Claude Code als normaler Nutzer installieren (offizieller Installer)
 USER pwuser
