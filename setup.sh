@@ -82,15 +82,29 @@ systemctl enable software-factory >/dev/null 2>&1
 
 # Was fehlt noch?
 MISSING=()
-PROVIDER=$(jq -r '.provider // "claude"' "$CONF_DIR/config.json")
 CODEX_AUTH_DIR=$(jq -r '.codexAuthDir // "/etc/software-factory/codex"' "$CONF_DIR/config.json")
-case "$PROVIDER" in
-  claude) grep -qE '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=.' "$CONF_DIR/secrets.env" || MISSING+=("Claude-Login: Token in $CONF_DIR/secrets.env (siehe Anleitung)") ;;
-  codex) [ -s "$CODEX_AUTH_DIR/auth.json" ] || grep -qE '^CODEX_API_KEY=.' "$CONF_DIR/secrets.env" || MISSING+=("Codex-Login: siehe docs/codex-setup.md") ;;
-  gemini) GEMINI_AUTH_DIR=$(jq -r '.geminiAuthDir // "/etc/software-factory/gemini"' "$CONF_DIR/config.json")
-    [ -s "$GEMINI_AUTH_DIR/oauth_creds.json" ] || grep -qE '^GEMINI_API_KEY=.' "$CONF_DIR/secrets.env" || MISSING+=("Gemini-Login: siehe docs/multi-provider.md") ;;
-  *) echo "Unbekannter Agent-Provider: $PROVIDER" >&2; exit 1 ;;
-esac
+GEMINI_AUTH_DIR=$(jq -r '.geminiAuthDir // "/etc/software-factory/gemini"' "$CONF_DIR/config.json")
+mapfile -t PROVIDERS < <(jq -r 'if .providerOrder then .providerOrder[] else (.provider // "claude") end' "$CONF_DIR/config.json")
+if [ "${#PROVIDERS[@]}" -eq 0 ]; then
+  echo "providerOrder darf nicht leer sein" >&2; exit 1
+fi
+HAS_PROVIDER_AUTH=0
+FIRST_MISSING=""
+for PROVIDER in "${PROVIDERS[@]}"; do
+  case "$PROVIDER" in
+    claude)
+      if grep -qE '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=.' "$CONF_DIR/secrets.env"; then HAS_PROVIDER_AUTH=1
+      elif [ -z "$FIRST_MISSING" ]; then FIRST_MISSING="Claude-Login: Token in $CONF_DIR/secrets.env (siehe Anleitung)"; fi ;;
+    codex)
+      if [ -s "$CODEX_AUTH_DIR/auth.json" ] || grep -qE '^CODEX_API_KEY=.' "$CONF_DIR/secrets.env"; then HAS_PROVIDER_AUTH=1
+      elif [ -z "$FIRST_MISSING" ]; then FIRST_MISSING="Codex-Login: siehe docs/codex-setup.md"; fi ;;
+    gemini)
+      if [ -s "$GEMINI_AUTH_DIR/oauth_creds.json" ] || grep -qE '^GEMINI_API_KEY=.' "$CONF_DIR/secrets.env"; then HAS_PROVIDER_AUTH=1
+      elif [ -z "$FIRST_MISSING" ]; then FIRST_MISSING="Gemini-Login: siehe docs/multi-provider.md"; fi ;;
+    *) echo "Unbekannter Agent-Provider: $PROVIDER" >&2; exit 1 ;;
+  esac
+done
+[ "$HAS_PROVIDER_AUTH" -eq 1 ] || MISSING+=("$FIRST_MISSING")
 gh auth status >/dev/null 2>&1 || MISSING+=("GitHub-Login: gh auth login -s project")
 jq -e '.repos | map(select(. != "DEIN-GITHUB-NAME/dein-repo")) | length > 0' "$CONF_DIR/config.json" >/dev/null || MISSING+=("Repo anbinden: ./scripts/add-repo.sh besitzer/repo")
 

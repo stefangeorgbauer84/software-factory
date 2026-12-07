@@ -8,7 +8,10 @@ import {
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
 import { join } from "node:path";
-import { agentAuthArgs, availableProviders, modelFor, providerFor, providerOf, type Provider } from "./providers.ts";
+import {
+  agentAuthArgs, availableProviders, explicitProviderFor, modelFor,
+  nextAvailableProvider, providerOf, providerOrderOf, quotaErrorReason, type Provider,
+} from "./providers.ts";
 import { redact as redactAgentText } from "../image/agent-utils.mjs";
 
 export type Config = {
@@ -18,6 +21,8 @@ export type Config = {
   maxParallel: number;
   /** Standard-Anbieter. Pro Issue überschreibbar mit Label `agent:claude`, `agent:codex` oder `agent:gemini`. */
   provider?: Provider;
+  /** Automatische Fallback-Reihenfolge der Anbieter (z. B. `["gemini", "claude", "codex"]`). Erstes Element ist der Standard. */
+  providerOrder?: Provider[];
   /** Modell je Anbieter; `model` gilt nur für den Standard-Anbieter. Leer = Vorgabe der CLI. */
   models?: Partial<Record<Provider, string>>;
   codexAuthDir?: string;
@@ -70,6 +75,8 @@ const LEGACY: Record<string, string> = {
   verifying: "working", pr: "review", waiting: "question",
 };
 let CONTAINER_UID = 1001; // Nutzer im Job-Image, wird beim Start aus dem Image gelesen
+let CONTAINER_GID = 1001;
+export const setContainerUid = (uid: number, gid = uid) => { CONTAINER_UID = uid; CONTAINER_GID = gid; };
 /** GitHub-Login, unter dem die Factory kommentiert. Nur Marker dieses Logins zählen als Factory-Zustand. */
 let FACTORY_LOGIN = "";
 export const setFactoryLogin = (login: string) => { FACTORY_LOGIN = login; };
@@ -80,7 +87,7 @@ function log(event: string, data: Record<string, unknown> = {}) {
 
 export function loadConfig(path = CONFIG_PATH): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
-  providerOf(c);
+  providerOrderOf(c);
   return {
     label: "factory", maxParallel: 2, model: modelFor({ ...c, model: undefined }, providerOf(c)), workflow: "starter-kit", pollSeconds: 60,
     jobTimeoutMinutes: 90, image: "software-factory-job:latest", dataDir: "/var/lib/software-factory",
@@ -132,7 +139,7 @@ export function readJobFile(path: string, maxBytes = 1_000_000): string | null {
 }
 
 /** Legt eine Datei neu an (ein vorhandener Link wird entfernt, nicht verfolgt) und übergibt sie dem Container-Nutzer. */
-export function writeJobFile(path: string, content: string, uid = CONTAINER_UID, gid = uid) {
+export function writeJobFile(path: string, content: string, uid = CONTAINER_UID, gid = CONTAINER_GID) {
   rmSync(path, { force: true });
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
   try { writeSync(fd, content); fchownSync(fd, uid, gid); } finally { closeSync(fd); }
@@ -149,7 +156,7 @@ export function redact(text: string): string {
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
-type IssueState = { lostRetries?: number };
+type IssueState = { lostRetries?: number; fallback?: { phase: Phase; tried: Provider[] } };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -355,16 +362,63 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
   return tag;
 }
 
+/** Extrahiert Fehler- und Ergebnis-Ereignisse sowie Nicht-JSON-Zeilen aus agent.raw.jsonl (ohne Tool-Ausgaben). */
+function extractRawErrors(raw: string): string {
+  const parts: string[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const ev = JSON.parse(trimmed);
+      if (ev && typeof ev === "object") {
+        if (ev.type === "error" || ev.type === "turn.failed") {
+          parts.push(JSON.stringify(ev));
+        } else if (ev.type === "result" && (ev.is_error || (ev.status && ev.status !== "success"))) {
+          parts.push(JSON.stringify(ev));
+        } else if (ev.error) {
+          parts.push(typeof ev.error === "string" ? ev.error : JSON.stringify(ev.error));
+        }
+      }
+    } catch {
+      parts.push(trimmed);
+    }
+  }
+  return parts.join("\n");
+}
+
 /** Startet den Container; false, wenn kein Job gestartet wurde (dann belegt das Issue keinen Platz). */
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string): Promise<boolean> {
+async function launch(
+  cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string,
+  opts: { provider?: Provider; isFallback?: boolean; env?: NodeJS.ProcessEnv } = {},
+): Promise<boolean> {
+  const env = opts.env ?? process.env;
   let provider: Provider = providerOf(cfg);
   let authArgs: string[];
   try {
-    provider = providerFor(cfg, issue);
-    authArgs = agentAuthArgs(cfg, process.env, provider);
+    const explicit = explicitProviderFor(issue);
+    if (explicit) {
+      provider = explicit;
+    } else if (opts.provider) {
+      provider = opts.provider;
+    } else {
+      const state = getState(cfg, repo, issue.number);
+      const tried = state.fallback?.phase === phase ? state.fallback.tried : [];
+      const picked = nextAvailableProvider(cfg, tried, env) ?? (tried.length ? nextAvailableProvider(cfg, [], env) : null);
+      if (picked) {
+        provider = picked;
+      } else {
+        const order = providerOrderOf(cfg);
+        if (order.length > 1) {
+          throw new Error(`Keiner der konfigurierten Anbieter (${order.join(", ")}) ist angemeldet`);
+        }
+        provider = order[0];
+      }
+    }
+    authArgs = agentAuthArgs(cfg, env, provider);
   } catch (e) {
-    // Fehlende Anmeldung für den per Label gewählten Anbieter: nicht jede Runde neu versuchen, sondern melden.
+    // Fehlende Anmeldung für den gewählten Anbieter: nicht jede Runde neu versuchen, sondern melden.
     log("job:provider-error", { repo, issue: issue.number, phase, provider, error: String(e) });
+    setState(cfg, repo, issue.number, {});
     await setStage(repo, issue, "failed");
     await syncBoard(cfg, issue.url, "failed");
     await comment(repo, issue.number, `failed:${phase}`,
@@ -372,15 +426,24 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
       `\`agent:\`-Label korrigieren oder Anmeldung einrichten, dann hier kommentieren, um es erneut zu versuchen.`);
     return false;
   }
+  if (!opts.isFallback) {
+    const state = getState(cfg, repo, issue.number);
+    if (state.fallback && state.fallback.phase !== phase) {
+      const { fallback: _drop, ...rest } = state;
+      setState(cfg, repo, issue.number, rest);
+    }
+  }
   const model = modelFor(cfg, provider);
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
-  chownSync(dir, CONTAINER_UID, CONTAINER_UID);
-  for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
+  chownSync(dir, CONTAINER_UID, CONTAINER_GID);
+  for (const f of ["status.json", "verify.json", "verify.md", "agent.jsonl", "agent.raw.jsonl", "agent.err", "claude.jsonl", "claude.err"]) {
+    rmSync(join(dir, f), { force: true });
+  }
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra));
 
-  if (phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
+  if (!opts.isFallback && phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
       `🏭 Die Factory hat das Issue übernommen und prüft es jetzt. Den Fortschritt siehst du am Status (Label bzw. Board).`);
   }
@@ -388,7 +451,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie, der Bau sieht sie nie
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
-  chownSync(scen, CONTAINER_UID, CONTAINER_UID);
+  chownSync(scen, CONTAINER_UID, CONTAINER_GID);
   const scenarioMount = phase === "check" ? ["-v", `${scen}:/scenarios`] : phase === "accept" ? ["-v", `${scen}:/scenarios:ro`] : [];
   await setStage(repo, issue, status);
   await syncBoard(cfg, issue.url, status);
@@ -408,6 +471,24 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   ], { GH_TOKEN: ghToken });
   log("job:started", { repo, issue: issue.number, phase, mode, provider, model, container: name });
   return true;
+}
+
+async function launchForPhase(
+  cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string,
+  opts: { provider?: Provider; isFallback?: boolean; env?: NodeJS.ProcessEnv } = {},
+): Promise<boolean> {
+  if (phase === "accept") {
+    if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
+    const reworks = reworksSinceApproval(issue);
+    const last = reworks >= cfg.maxReworks;
+    return launch(cfg, repo, issue, "accept", mode, prUrl,
+      `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`,
+      opts);
+  }
+  if (phase === "build" && (mode === "rework" || mode === "change-request") && !prUrl) {
+    prUrl = (await findPr(repo, issue.number, "open"))?.url;
+  }
+  return launch(cfg, repo, issue, phase, mode, prUrl, undefined, opts);
 }
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
@@ -431,7 +512,7 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
 }
 
 /** Wertet einen beendeten Container aus und räumt ihn weg. `reason` = Grund, warum der Runner ihn beendet hat. */
-async function finish(cfg: Config, c: Container, reason?: string) {
+async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.ProcessEnv = process.env) {
   const dir = jobDir(cfg, c.repo, c.issue);
   const status: { status?: string; step?: string; pr?: string; unresolved?: boolean } = readJobJson(join(dir, "status.json")) ?? {};
   let result: any = {};
@@ -444,8 +525,10 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
   };
   let problem = reason ?? null;
-  if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
-  if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Der Agent wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
+  const noResult = !problem && !(status.status && endStates[c.phase].includes(status.status));
+  if (noResult) problem = "Der Lauf hat kein Ergebnis gemeldet.";
+  const cliError = !problem && (c.exitCode !== 0 || result.is_error);
+  if (cliError) problem = `Der Agent wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
   const ended = !problem;
   const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
@@ -455,7 +538,9 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     minutes: result.duration_ms ? Math.round(result.duration_ms / 60000) : null,
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null,
   });
-  const errTail = redact(readJobFile(join(dir, "agent.err"), 1500) ?? readJobFile(join(dir, "claude.err"), 1500) ?? "");
+  const errFull = redact(readJobFile(join(dir, "agent.err"), 16_000) ?? readJobFile(join(dir, "claude.err"), 16_000) ?? "");
+  const errTail = errFull.slice(-1500);
+  const rawTail = readJobFile(join(dir, "agent.raw.jsonl"), 100_000) ?? "";
   // Kurze Zusammenfassung des Laufs dauerhaft festhalten: Grundlage für den Verbesserungs-Lauf
   try {
     const runsDir = join(cfg.dataDir, "runs");
@@ -478,14 +563,54 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   if (ended) {
     setState(cfg, c.repo, c.issue, {});
   } else {
+    const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
+    const currentProvider: Provider = c.provider ?? providerOf(cfg);
+    const state = getState(cfg, c.repo, c.issue);
+    const prevTried = state.fallback?.phase === c.phase ? state.fallback.tried : [];
+    const tried: Provider[] = prevTried.includes(currentProvider) ? prevTried : [...prevTried, currentProvider];
+
+    let explicit: Provider | null = null;
+    let explicitError = false;
+    try { explicit = explicitProviderFor(issue); } catch { explicitError = true; }
+
+    const eligibleError = !reason && (noResult || cliError);
+    const errorText = [
+      typeof result.result === "string" ? result.result : "",
+      typeof result.error === "string" ? result.error : result.error ? JSON.stringify(result.error) : "",
+      errFull,
+      extractRawErrors(rawTail),
+      problem ?? "",
+    ].filter(Boolean).join("\n");
+    const fallbackReason = eligibleError && !explicit && !explicitError ? quotaErrorReason(errorText) : null;
+
+    if (fallbackReason) {
+      const nextProvider = nextAvailableProvider(cfg, tried, env);
+      if (nextProvider) {
+        setState(cfg, c.repo, c.issue, { ...state, fallback: { phase: c.phase, tried } });
+        log("job:fallback", {
+          repo: c.repo, issue: c.issue, phase: c.phase,
+          from: currentProvider, to: nextProvider, reason: fallbackReason,
+        });
+        const mode = (["new", "answer", "change-request", "retry", "rework"].includes(c.mode) ? c.mode : "retry") as Mode;
+        const started = await launchForPhase(cfg, c.repo, issue, c.phase, mode, undefined, {
+          provider: nextProvider, isFallback: true, env,
+        });
+        if (!started) await docker(["rm", "-f", c.name]).catch(() => {});
+        return;
+      }
+    }
+
+    setState(cfg, c.repo, c.issue, {});
+    const triedNote = (fallbackReason || prevTried.length > 0)
+      ? `\n\n**Versuchte Anbieter:** ${tried.join(" → ")}${fallbackReason ? " (alle verfügbaren Anbieter erschöpft)" : ""}`
+      : "";
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
     detail = redact(detail).replace(/```/g, "'''").trim();
-    const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
     await setStage(c.repo, issue, "failed");
     await syncBoard(cfg, issue.url, "failed");
     await comment(c.repo, c.issue, `failed:${c.phase}`,
-      `### ⚠️ Der Lauf wurde ohne gültiges Ergebnis beendet\n\n**Grund:** ${problem}\n\n` +
+      `### ⚠️ Der Lauf wurde ohne gültiges Ergebnis beendet\n\n**Grund:** ${problem}${triedNote}\n\n` +
       (detail ? "Letzte Ausgabe:\n```\n" + detail + "\n```\n\n" : "") +
       `_Schreib einen Kommentar mit einem Hinweis, dann versucht die Factory es erneut._`);
   }
@@ -583,7 +708,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const src = previewDir(cfg, name);
     rmSync(src, { recursive: true, force: true });
     mkdirSync(src, { recursive: true });
-    chownSync(src, CONTAINER_UID, CONTAINER_UID);
+    chownSync(src, CONTAINER_UID, CONTAINER_GID);
     const ghToken = (await gh(["auth", "token"])).trim();
     await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
       "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
@@ -643,7 +768,9 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   const days = cfg.improve?.everyDays;
   const due = !!days && (!existsSync(lastRun) || Date.now() - statSync(lastRun).mtimeMs > days * 86400000);
   if (!existsSync(requested) && !due) return;
-  const authArgs = agentAuthArgs(cfg);
+  const improveProvider = nextAvailableProvider(cfg) ?? providerOf(cfg);
+  const authArgs = agentAuthArgs(cfg, process.env, improveProvider);
+  const improveModel = modelFor(cfg, improveProvider);
   rmSync(requested, { force: true });
   if (!cfg.factoryRepo) { log("improve:error", { error: "factoryRepo fehlt in der Config" }); return; }
   writeFileSync(lastRun, new Date().toISOString());
@@ -653,11 +780,11 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   const metrics = join(cfg.dataDir, "metrics.jsonl");
   mkdirSync(work, { recursive: true }); mkdirSync(runs, { recursive: true });
   if (!existsSync(metrics)) writeFileSync(metrics, "");
-  chownSync(work, CONTAINER_UID, CONTAINER_UID);
+  chownSync(work, CONTAINER_UID, CONTAINER_GID);
   const ghToken = (await gh(["auth", "token"])).trim();
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
-    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${cfg.model}`, "-e", `AGENT_PROVIDER=${providerOf(cfg)}`, "-e", "GH_TOKEN", ...authArgs,
+    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${improveModel}`, "-e", `AGENT_PROVIDER=${improveProvider}`, "-e", "GH_TOKEN", ...authArgs,
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
     "--entrypoint", "/factory/improve.sh", cfg.image], { GH_TOKEN: ghToken });
   log("improve:started", { repo: cfg.factoryRepo });
@@ -754,16 +881,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (slots.free <= 0) continue;
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
 
-    let started: boolean;
-    if (phase === "accept") {
-      if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
-      const reworks = reworksSinceApproval(issue);
-      const last = reworks >= cfg.maxReworks;
-      started = await launch(cfg, repo, issue, "accept", mode, prUrl,
-        `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`);
-    } else {
-      started = await launch(cfg, repo, issue, phase, mode, prUrl);
-    }
+    const started = await launchForPhase(cfg, repo, issue, phase, mode, prUrl);
     if (started) slots.free--;
   }
 
@@ -805,21 +923,28 @@ async function main() {
   const once = process.argv.includes("--once");
   let cfg = loadConfig();
   try {
-    agentAuthArgs(cfg);
+    const order = providerOrderOf(cfg);
+    if (!nextAvailableProvider(cfg)) {
+      if (order.length === 1) agentAuthArgs(cfg);
+      throw new Error(`Keiner der konfigurierten Anbieter (${order.join(", ")}) ist angemeldet`);
+    }
   } catch (error) {
     log("config:error", { error: String(error) });
     process.exit(1);
   }
-  if (providerOf(cfg) === "claude" && process.env.CLAUDE_CODE_OAUTH_TOKEN && process.env.ANTHROPIC_API_KEY) {
+  if (providerOrderOf(cfg).includes("claude") && process.env.CLAUDE_CODE_OAUTH_TOKEN && process.env.ANTHROPIC_API_KEY) {
     log("config:warning", { warning: "Beide Login-Arten gesetzt. Es wird nur CLAUDE_CODE_OAUTH_TOKEN an die Jobs gegeben." });
   }
   CONTAINER_UID = Number((await docker(["run", "--rm", "--entrypoint", "id", cfg.image, "-u"])).trim());
+  CONTAINER_GID = CONTAINER_UID;
   FACTORY_LOGIN = (await gh(["api", "user", "--jq", ".login"])).trim();
   await initBoard(cfg);
   log("runner:started", {
     login: FACTORY_LOGIN, allowedUsers: cfg.allowedUsers ?? [],
     preview: cfg.preview ? previewLink(cfg, 1).replace(/:4001$/, ":4001…") : "aus",
-    containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, provider: providerOf(cfg), available: availableProviders(cfg), model: cfg.model, workflow: cfg.workflow,
+    containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel,
+    provider: providerOf(cfg), providerOrder: providerOrderOf(cfg), available: availableProviders(cfg),
+    model: cfg.model, workflow: cfg.workflow,
   });
   while (true) {
     try {
@@ -833,6 +958,6 @@ async function main() {
   }
 }
 
-export { finish, tick }; // für Tests
+export { finish, launch, tick }; // für Tests
 
 if ((import.meta as any).main) main();

@@ -8,8 +8,8 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
-  reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
+  buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, loadConfig, readJobFile, redact,
+  reworksSinceApproval, setContainerUid, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-test-"));
@@ -145,25 +145,34 @@ test("factory-verify: grün nur, wenn alle Checks bestehen", () => {
 
 // ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
 
-import { finish } from "./main.ts";
+import { finish, launch } from "./main.ts";
+
+setContainerUid(process.getuid!(), process.getgid!());
 
 type Call = { cmd: string[]; stdin: string };
 const calls: Call[] = [];
 let headSha = "abc1234";
-(globalThis as any).Bun = {
-  spawn(cmd: string[], opts: any) {
-    const call: Call = { cmd, stdin: "" };
-    calls.push(call);
-    let out = "";
-    if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(issue([]));
-    if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
-    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
-    return {
-      stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
-      exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
-    };
-  },
+let viewedIssue: any = issue([]);
+const origBun = (globalThis as any).Bun;
+const mockSpawn = (cmd: string[], opts: any) => {
+  const call: Call = { cmd, stdin: "" };
+  calls.push(call);
+  let out = "";
+  if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(viewedIssue);
+  if (cmd[0] === "gh" && cmd[1] === "auth" && cmd[2] === "token") out = "ghp_testtoken\n";
+  if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = "[]";
+  if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
+  if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
+  return {
+    stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
+    exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
+  };
 };
+if (origBun) {
+  origBun.spawn = mockSpawn;
+} else {
+  (globalThis as any).Bun = { spawn: mockSpawn };
+}
 
 async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string) {
   const config = cfg();
@@ -245,4 +254,250 @@ test("Codex-Ergebnisformat wird gelesen und Anbieter sowie Modell bleiben dem Jo
   assert.equal(metric.provider, "codex");
   assert.equal(metric.model, "codex-model");
   assert.equal(metric.costUsd, null);
+});
+
+// ---------- Automatisches Provider-Fallback (providerOrder) ----------
+
+function captureLogs(fn: () => Promise<void>): Promise<any[]> {
+  const orig = console.log;
+  const events: any[] = [];
+  console.log = (line: unknown) => {
+    try { events.push(JSON.parse(String(line))); } catch {}
+  };
+  return fn().finally(() => { console.log = orig; }).then(() => events);
+}
+
+const dockerRuns = () => calls.filter((x) => x.cmd[0] === "docker" && x.cmd[1] === "run");
+const dockerRms = () => calls.filter((x) => x.cmd[0] === "docker" && x.cmd[1] === "rm");
+const issueComments = () => calls.filter((x) => x.cmd[0] === "gh" && x.cmd[1] === "issue" && x.cmd[2] === "comment");
+
+test("loadConfig validiert providerOrder und lädt Änderungen heiß neu", () => {
+  const dir = tmp();
+  const file = join(dir, "config.json");
+  writeFileSync(file, JSON.stringify({
+    repos: ["a/b"],
+    providerOrder: ["gemini", "claude", "codex"],
+    models: { gemini: "gemini-4-neon", claude: "opus" },
+  }));
+  const first = loadConfig(file);
+  assert.deepEqual(first.providerOrder, ["gemini", "claude", "codex"]);
+  assert.equal(first.models?.gemini, "gemini-4-neon");
+  assert.equal(first.model, "gemini-4-neon");
+
+  writeFileSync(file, JSON.stringify({
+    repos: ["a/b"],
+    providerOrder: ["claude", "codex"],
+    models: { claude: "sonnet" },
+  }));
+  const reloaded = loadConfig(file);
+  assert.deepEqual(reloaded.providerOrder, ["claude", "codex"]);
+  assert.equal(reloaded.models?.claude, "sonnet");
+
+  writeFileSync(file, JSON.stringify({ repos: ["a/b"], providerOrder: ["gemini", "gemini"] }));
+  assert.throws(() => loadConfig(file), /Doppelter/);
+});
+
+test("launch überspringt beim Erststart nicht angemeldete Anbieter in providerOrder", async () => {
+  const config = cfg({
+    providerOrder: ["gemini", "claude", "codex"],
+    models: { gemini: "gemini-4-neon", claude: "opus", codex: "" },
+    codexAuthDir: "/fehlt",
+    geminiAuthDir: "/fehlt",
+  });
+  calls.length = 0;
+  const started = await launch(config, "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+    env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" },
+  });
+  assert.equal(started, true);
+  const runs = dockerRuns();
+  assert.equal(runs.length, 1);
+  assert.ok(runs[0].cmd.includes("AGENT_PROVIDER=claude"));
+  assert.ok(runs[0].cmd.includes("MODEL=opus"));
+  assert.ok(runs[0].cmd.includes("CLAUDE_CODE_OAUTH_TOKEN"));
+});
+
+test("Fallback durchläuft gemini -> claude -> codex und meldet Erschöpfung ohne Endlosschleife", async () => {
+  const config = cfg({
+    providerOrder: ["gemini", "claude", "codex"],
+    models: { gemini: "gemini-4-neon", claude: "opus", codex: "" },
+    codexAuthDir: "/fehlt",
+    geminiAuthDir: "/fehlt",
+  });
+  const env = { GEMINI_API_KEY: "g", CLAUDE_CODE_OAUTH_TOKEN: "c", CODEX_API_KEY: "x" };
+  viewedIssue = issue([{ author: { login: "alex" }, body: "<!-- software-factory:claimed -->\nübernommen", createdAt: "2026-11-11T10:00:00Z" }]);
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+
+  // 1. Gemini scheitert mit 429 / free_tier_requests / limit: 0 -> Fallback auf Claude
+  writeFileSync(join(dir, "agent.err"), "ApiError: Status: 429 Quota exceeded for generate_content_free_tier_requests, limit: 0");
+  writeFileSync(join(dir, "agent.jsonl"), result({ provider: "gemini", is_error: true, result: "" }));
+  calls.length = 0;
+  const logs1 = await captureLogs(() => finish(config, {
+    name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:01:00Z", exitCode: 1,
+    provider: "gemini", model: "gemini-4-neon",
+  }, undefined, env));
+  assert.equal(issueComments().length, 0, "kein Zwischen-Fehlerkommentar beim Fallback");
+  assert.equal(dockerRuns().length, 1);
+  assert.ok(dockerRuns()[0].cmd.includes("AGENT_PROVIDER=claude"));
+  assert.ok(dockerRuns()[0].cmd.includes("MODEL=opus"));
+  assert.ok(dockerRuns()[0].cmd.includes("CLAUDE_CODE_OAUTH_TOKEN"));
+  // Nach dem Start des Fallback-Containers darf docker rm ihn nicht wieder löschen.
+  assert.equal(calls.findIndex((x) => x.cmd[0] === "docker" && x.cmd[1] === "rm") < calls.findIndex((x) => x.cmd[0] === "docker" && x.cmd[1] === "run"), true);
+  assert.equal(dockerRms().length, 1);
+  const fb1 = logs1.find((e) => e.event === "job:fallback");
+  assert.deepEqual({ repo: fb1?.repo, issue: fb1?.issue, phase: fb1?.phase, from: fb1?.from, to: fb1?.to }, {
+    repo: "a/b", issue: 7, phase: "build", from: "gemini", to: "claude",
+  });
+  assert.ok(fb1?.reason);
+
+  // 2. Claude scheitert mit Credit-Balance-Fehler -> Fallback auf Codex
+  writeFileSync(join(dir, "agent.jsonl"), result({ provider: "claude", is_error: true, result: "Your credit balance is too low to access the Anthropic API." }));
+  calls.length = 0;
+  const logs2 = await captureLogs(() => finish(config, {
+    name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "new", running: false,
+    startedAt: "2026-11-11T10:01:00Z", finishedAt: "2026-11-11T10:02:00Z", exitCode: 1,
+    provider: "claude", model: "opus",
+  }, undefined, env));
+  assert.equal(issueComments().length, 0);
+  assert.equal(dockerRuns().length, 1);
+  assert.ok(dockerRuns()[0].cmd.includes("AGENT_PROVIDER=codex"));
+  assert.ok(dockerRuns()[0].cmd.includes("MODEL="));
+  assert.ok(dockerRuns()[0].cmd.includes("CODEX_API_KEY"));
+  const fb2 = logs2.find((e) => e.event === "job:fallback");
+  assert.equal(fb2?.from, "claude");
+  assert.equal(fb2?.to, "codex");
+
+  // 3. Codex scheitert mit "out of credits" in agent.raw.jsonl -> alle Anbieter erschöpft, sauber als failed markieren
+  writeFileSync(join(dir, "agent.jsonl"), result({ provider: "codex", is_error: true, result: "" }));
+  writeFileSync(join(dir, "agent.raw.jsonl"), JSON.stringify({ type: "error", message: "You're out of credits." }) + "\n");
+  calls.length = 0;
+  const logs3 = await captureLogs(() => finish(config, {
+    name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "new", running: false,
+    startedAt: "2026-11-11T10:02:00Z", finishedAt: "2026-11-11T10:03:00Z", exitCode: 1,
+    provider: "codex", model: "",
+  }, undefined, env));
+  assert.equal(dockerRuns().length, 0, "kein weiterer Start nach Erschöpfung aller Anbieter");
+  assert.equal(logs3.some((e) => e.event === "job:fallback"), false);
+  const failedComment = issueComments()[0]?.stdin ?? "";
+  assert.ok(failedComment.includes("gemini"));
+  assert.ok(failedComment.includes("claude"));
+  assert.ok(failedComment.includes("codex"));
+  assert.ok(calls.some((x) => x.cmd[1] === "issue" && x.cmd[2] === "edit" && x.cmd.includes("factory:failed")));
+
+  viewedIssue = issue([]);
+});
+
+test("Fallback überspringt nicht angemeldete Anbieter in der Mitte der Kette", async () => {
+  const config = cfg({
+    providerOrder: ["gemini", "claude", "codex"],
+    models: { gemini: "gemini-4-neon", claude: "opus", codex: "gpt-5" },
+    codexAuthDir: "/fehlt",
+    geminiAuthDir: "/fehlt",
+  });
+  // Nur Gemini und Codex sind angemeldet; Claude fehlt.
+  const env = { GEMINI_API_KEY: "g", CODEX_API_KEY: "x" };
+  viewedIssue = issue([]);
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "agent.err"), "RESOURCE_EXHAUSTED");
+  calls.length = 0;
+
+  await finish(config, {
+    name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "check", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:01:00Z", exitCode: 1,
+    provider: "gemini", model: "gemini-4-neon",
+  }, undefined, env);
+
+  assert.equal(dockerRuns().length, 1);
+  assert.ok(dockerRuns()[0].cmd.includes("AGENT_PROVIDER=codex"));
+  assert.ok(dockerRuns()[0].cmd.includes("MODEL=gpt-5"));
+  assert.equal(issueComments().length, 0);
+});
+
+test("Explizites agent:<name>-Label bleibt gepinnt und fällt nicht automatisch zurück", async () => {
+  const config = cfg({
+    providerOrder: ["gemini", "claude", "codex"],
+    models: { gemini: "gemini-4-neon", claude: "opus" },
+    codexAuthDir: "/fehlt",
+    geminiAuthDir: "/fehlt",
+  });
+  const env = { GEMINI_API_KEY: "g", CLAUDE_CODE_OAUTH_TOKEN: "c", CODEX_API_KEY: "x" };
+  viewedIssue = { ...issue([]), labels: [{ name: "factory" }, { name: "agent:gemini" }] };
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "agent.err"), "Status: 429 Quota exceeded, limit: 0");
+  calls.length = 0;
+
+  const logs = await captureLogs(() => finish(config, {
+    name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:01:00Z", exitCode: 1,
+    provider: "gemini", model: "gemini-4-neon",
+  }, undefined, env));
+
+  assert.equal(dockerRuns().length, 0);
+  assert.equal(logs.some((e) => e.event === "job:fallback"), false);
+  assert.equal(issueComments().length, 1);
+  assert.ok(calls.some((x) => x.cmd[1] === "issue" && x.cmd[2] === "edit" && x.cmd.includes("factory:failed")));
+
+  viewedIssue = issue([]);
+});
+
+test("Gewöhnliche Build-/Testfehler lösen kein Provider-Fallback aus", async () => {
+  const config = cfg({
+    providerOrder: ["gemini", "claude", "codex"],
+    codexAuthDir: "/fehlt",
+    geminiAuthDir: "/fehlt",
+  });
+  const env = { GEMINI_API_KEY: "g", CLAUDE_CODE_OAUTH_TOKEN: "c", CODEX_API_KEY: "x" };
+  viewedIssue = issue([]);
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "agent.jsonl"), result({ provider: "gemini", is_error: true, result: "src/app.ts:429:5 error TS2322" }));
+  calls.length = 0;
+
+  await finish(config, {
+    name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:01:00Z", exitCode: 1,
+    provider: "gemini", model: "gemini-4-neon",
+  }, undefined, env);
+
+  assert.equal(dockerRuns().length, 0);
+  assert.equal(issueComments().length, 1);
+});
+
+test("Timeout und fehlgeschlagene Pflicht-Checks lösen kein Provider-Fallback aus", async () => {
+  const config = cfg({
+    providerOrder: ["gemini", "claude", "codex"],
+    codexAuthDir: "/fehlt",
+    geminiAuthDir: "/fehlt",
+  });
+  const env = { GEMINI_API_KEY: "g", CLAUDE_CODE_OAUTH_TOKEN: "c", CODEX_API_KEY: "x" };
+  viewedIssue = issue([]);
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+
+  // Timeout trotz Quota-Meldung im Log -> kein Fallback
+  writeFileSync(join(dir, "agent.err"), "Status: 429 Quota exceeded");
+  calls.length = 0;
+  await finish(config, {
+    name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T11:31:00Z", exitCode: 137,
+    provider: "gemini", model: "gemini-4-neon",
+  }, "Zeitlimit von 90 Minuten überschritten.", env);
+  assert.equal(dockerRuns().length, 0);
+  assert.equal(issueComments().length, 1);
+
+  // checkBuild-Fehlschlag (Agent lief sauber durch, aber factory-verify fehlt) -> kein Fallback
+  writeFileSync(join(dir, "status.json"), '{"status":"accepting","pr":"https://x/pull/1"}');
+  writeFileSync(join(dir, "agent.jsonl"), result({ provider: "gemini", result: "rate limit test done" }));
+  writeFileSync(join(dir, "agent.err"), "");
+  calls.length = 0;
+  await finish(config, {
+    name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 0,
+    provider: "gemini", model: "gemini-4-neon",
+  }, undefined, env);
+  assert.equal(dockerRuns().length, 0);
+  assert.equal(issueComments().length, 1);
 });
