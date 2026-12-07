@@ -12,6 +12,9 @@ if [ "${AGENT_PROVIDER:-claude}" = "claude" ] && [ -z "$MODEL" ]; then MODEL=opu
 export MODEL
 export PHASE="${PHASE:-build}"   # check = prüfen, build = entwickeln, accept = unabhängige Abnahme
 WORKFLOW="${WORKFLOW:-starter-kit}"
+# Pfade nur für Tests überschreibbar; im Container gelten immer /work und /factory.
+WORK="${FACTORY_WORK:-/work}"
+FACTORY_DIR="${FACTORY_DIR:-/factory}"
 
 gh auth setup-git >/dev/null
 GH_LOGIN=$(gh api user --jq .login)
@@ -20,7 +23,7 @@ git config --global user.name "$GH_LOGIN (Software Factory)"
 git config --global user.email "${GH_ID}+${GH_LOGIN}@users.noreply.github.com"
 git config --global init.defaultBranch main
 
-cd /work
+cd "$WORK"
 if [ ! -d repo/.git ]; then
   log "Klone $REPO"
   gh repo clone "$REPO" repo -- --quiet
@@ -41,14 +44,14 @@ if [ "$PHASE" != "check" ] && [ -f .factory/setup.json ]; then
   INSTALL=$(jq -r '.install // empty' .factory/setup.json)
   if [ -n "$INSTALL" ]; then
     log "Setup: $INSTALL"
-    bash -lc "$INSTALL" > /work/setup.log 2>&1 || log "Setup fehlgeschlagen (siehe /work/setup.log), der Agent kümmert sich"
+    bash -lc "$INSTALL" > "$WORK/setup.log" 2>&1 || log "Setup fehlgeschlagen (siehe /work/setup.log), der Agent kümmert sich"
   fi
 fi
 
 export FACTORY_DEFAULT_BRANCH="$DEFAULT_BRANCH"
 log "Starte ${AGENT_PROVIDER:-claude} ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH"
 set +e
-node /factory/run-agent.mjs /factory/playbook.md /work/prompt.md
+node "$FACTORY_DIR/run-agent.mjs" "$FACTORY_DIR/playbook.md" "$WORK/prompt.md"
 CODE=$?
 set -e
 log "Agent beendet mit Exit-Code $CODE"
