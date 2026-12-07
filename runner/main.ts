@@ -190,11 +190,24 @@ export const isFactoryComment = (c: Comment) => !!FACTORY_LOGIN && loginOf(c) ==
 export const isTrusted = (cfg: Config, login: string) =>
   !!login && (login === FACTORY_LOGIN || (cfg.allowedUsers ?? []).some((u) => u.toLowerCase() === login.toLowerCase()));
 
+/**
+ * Steuermarker eines Kommentars. Die Factory schreibt ihn immer als erste Zeile; nur dort zählt er.
+ * Marker weiter unten (z. B. aus zitierter Fehlerausgabe oder einem Abnahmebericht) steuern nichts.
+ */
+export function leadingMarker(body: string): string | null {
+  return body.match(/^\s*<!-- software-factory:([\w:]+) -->/)?.[1] ?? null;
+}
+
+/** Fremdtext (Fehlerausgaben, Agent-Ergebnis) für Kommentare: HTML-Kommentaröffner entschärfen, damit nichts als Marker gilt. */
+export function neutralizeMarkers(text: string): string {
+  return text.replace(/<!--/g, "<! --");
+}
+
 /** Letzter Kommentar der Factory: Status und Phase aus dem Marker. */
 export function lastFactoryMarker(issue: Issue): { status: string; phase?: Phase } | null {
   for (let i = issue.comments.length - 1; i >= 0; i--) {
     if (!isFactoryComment(issue.comments[i])) continue;
-    const m = issue.comments[i].body.match(/<!-- software-factory:(\w+)(?::(\w+))? -->/);
+    const m = leadingMarker(issue.comments[i].body)?.match(/^(\w+)(?::(\w+))?$/);
     if (m) return { status: m[1], phase: m[2] as Phase | undefined };
   }
   return null;
@@ -204,8 +217,9 @@ export function lastFactoryMarker(issue: Issue): { status: string; phase?: Phase
 export function reworksSinceApproval(issue: Issue): number {
   let n = 0;
   for (const c of issue.comments.filter(isFactoryComment)) {
-    if (c.body.includes(`${MARK}approved:`) || c.body.includes(`${MARK}review:`)) n = 0;
-    else if (c.body.includes(`${MARK}rework:`)) n++;
+    const m = leadingMarker(c.body) ?? "";
+    if (m.startsWith("approved:") || m.startsWith("review:")) n = 0;
+    else if (m.startsWith("rework:")) n++;
   }
   return n;
 }
@@ -393,6 +407,9 @@ const RUN_ARTEFACTS = ["status.json", "verify.json", "verify.md", "agent.jsonl",
   "claude.jsonl", "claude.err", "entrypoint.json", "entrypoint.err"];
 
 type EntrypointState = { run: string; stage: string; exitCode: number | null };
+/** Schritte, die image/entrypoint.sh in entrypoint.json schreibt. Andere Werte werden nie im Rohtext weitergegeben. */
+const ENTRYPOINT_STAGES = ["start", "auth", "clone", "fetch", "checkout", "setup", "agent"] as const;
+const knownStage = (v: unknown) => (ENTRYPOINT_STAGES as readonly unknown[]).includes(v) ? String(v) : "unbekannt";
 
 /**
  * Liest, wie weit der Entrypoint dieses Laufs kam. null bei Containern ohne Lauf-ID (älterer Runner)
@@ -402,8 +419,10 @@ export function entrypointStateFor(dir: string, runId?: string): EntrypointState
   if (!runId) return null;
   const state = readJobJson(join(dir, "entrypoint.json"), 10_000);
   if (!state || typeof state !== "object") return null;
-  if (state.run !== runId) return { run: String(state.run ?? ""), stage: "unbekannt", exitCode: null };
-  return { run: runId, stage: String(state.stage ?? "unbekannt"), exitCode: typeof state.exitCode === "number" ? state.exitCode : null };
+  // Fremde Lauf-ID: nur festhalten, dass sie nicht passt (ihr Inhalt wird nirgends ausgegeben)
+  if (state.run !== runId) return { run: "", stage: "unbekannt", exitCode: null };
+  const code = state.exitCode;
+  return { run: runId, stage: knownStage(state.stage), exitCode: Number.isInteger(code) && code >= 0 && code <= 255 ? code : null };
 }
 
 /** Startet den Container; false, wenn kein Job gestartet wurde (dann belegt das Issue keinen Platz). */
@@ -463,7 +482,7 @@ async function launch(
   const runId = `${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra));
 
-  if (!opts.isFallback && phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
+  if (!opts.isFallback && phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && leadingMarker(c.body) === "claimed")) {
     await comment(repo, issue.number, "claimed",
       `🏭 Die Factory hat das Issue übernommen und prüft es jetzt. Den Fortschritt siehst du am Status (Label bzw. Board).`);
   }
@@ -644,7 +663,7 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
       : "";
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
-    detail = redact(detail).replace(/```/g, "'''").trim();
+    detail = neutralizeMarkers(redact(detail)).replace(/```/g, "'''").trim();
     await setStage(c.repo, issue, "failed");
     await syncBoard(cfg, issue.url, "failed");
     await comment(c.repo, c.issue, `failed:${c.phase}`,
@@ -766,7 +785,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const key = `${repo}#${pr.number}`;
     if (!previewNoticePosted.has(key)) {
       const comments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
-      if (!comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}preview -->`))) {
+      if (!comments.some((c) => isFactoryComment(c) && leadingMarker(c.body) === "preview")) {
         await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"],
           `${MARK}preview -->\n### 🔍 Vorschau zum Durchklicken\n\n${link}\n\nLogin: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Die Vorschau braucht nach jedem neuen Stand 1–2 Minuten zum Starten. Nach Merge oder Schließen des PRs wird sie entfernt._`);
       }
