@@ -85,6 +85,8 @@ factory-stats --tage 7   # letzte Woche
 
 Weil jede Aufgabe denselben Ablauf durchläuft, siehst du so, ob eine Änderung am Playbook, an den Skills oder am Modell etwas bringt: Laufzeit pro Aufgabe, Anteil Rückfragen, wie oft die Abnahme beim ersten Mal besteht.
 
+Fehlgeschlagene Läufe werden nach Grund aufgeschlüsselt (ohne Ergebnis, Zeitlimit, Checks nicht grün, Agent-Fehler, Abbruch vor Agentstart). Endet ein Bau-Lauf, ohne ein Ergebnis zu melden, pusht der Runner die vorhandenen Commits des Job-Branches (nicht committete Änderungen bleiben im Job-Ordner), kommentiert Diff-Statistik, `git status --short` und die letzten Agent-Ausgaben im Issue und fordert beim nächsten Versuch zuerst nur die Ergebnis-Meldung an.
+
 ## Das Ziel-Repo
 
 Die Factory liest `.factory/setup.json` im Ziel-Repo:

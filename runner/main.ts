@@ -52,7 +52,9 @@ type Comment = { author: { login: string } | null; body: string; createdAt: stri
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; provider?: Provider; model?: string; runId?: string };
 type Phase = "check" | "build" | "accept";
-type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
+/** report = erneuter Bau nach einem Lauf ohne Ergebnis-Meldung: zuerst nur das Ergebnis nachfordern (Issue #8) */
+type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "report";
+const MODES: Mode[] = ["new", "answer", "change-request", "retry", "rework", "report"];
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
 const MARK = "<!-- software-factory:";
@@ -157,7 +159,9 @@ export function redact(text: string): string {
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
-type IssueState = { lostRetries?: number; fallback?: { phase: Phase; tried: Provider[] } };
+/** Gesicherter Arbeitsstand nach einem Bau-Lauf ohne Ergebnis-Meldung (nur geprüfte Werte aus salvage.json). */
+type Salvage = { pushed: boolean; head: string | null; base: string | null; commits: number | null; at: string };
+type IssueState = { lostRetries?: number; fallback?: { phase: Phase; tried: Provider[] }; salvage?: Salvage };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -328,12 +332,15 @@ async function listContainers(): Promise<Container[]> {
 }
 
 export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string): string {
+  const branch = `factory/${issue.number}`;
   const modeText: Record<Mode, string> = {
     new: "Neuer Lauf",
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
     "change-request": `Änderungswunsch zum offenen PR ${prUrl ?? ""} (siehe letzte Kommentare). Arbeite auf demselben Branch weiter, keinen neuen PR öffnen.`,
     retry: "Erneuter Versuch nach einem Fehler (siehe letzte Kommentare für Hinweise)",
     rework: `Rückgabe aus der Abnahme: Behebe die Befunde aus dem letzten Kommentar „Abnahme nicht bestanden" am offenen PR ${prUrl ?? ""}.`,
+    report: `Erneuter Versuch nach einem Lauf ohne Ergebnis-Meldung. Die Arbeit des vorigen Laufs liegt auf dem Branch ${branch} ` +
+      `(nicht committete Änderungen sind unverändert im Arbeitsbaum). Nichts neu bauen, zuerst nur die Ergebnis-Meldung nachholen.`,
   };
   // Kommentare von nicht berechtigten Personen bekommt der Agent nicht zu sehen
   const comments = issue.comments.map((c) => {
@@ -344,6 +351,13 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
   }).join("\n\n");
   const start = phase === "check"
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
+    : phase === "build" && mode === "report"
+      ? `Phase **Bau**, Nachforderung: **Zuerst nur die Ergebnis-Meldung.** Der vorige Lauf hat gearbeitet, aber kein Ergebnis gemeldet. ` +
+        `Baue nicht neu und beginne nicht mit Architektur. Melde \`factory-report verifying "..."\`, sieh dir den vorhandenen Stand an ` +
+        `(\`git log\`, \`git status\`, offener PR zu ${branch}) und entscheide: Ist die Arbeit fertig, committe offene Änderungen, pushe, ` +
+        `führe \`factory-verify\` auf genau dem gepushten Commit aus, öffne oder aktualisiere den PR und melde \`factory-report built\`. ` +
+        `Fehlt noch etwas Konkretes, ergänze nur das, prüfe erneut und melde dann built. Kommst du nicht weiter, melde failed oder question. ` +
+        `Beende den Lauf nie ohne eine dieser Meldungen.`
     : phase === "build"
       ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
       : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
@@ -404,7 +418,7 @@ function extractRawErrors(raw: string): string {
 
 /** Laufartefakte im Job-Ordner, die vor jedem Start entfernt werden (claude.* stammt von älteren Images). */
 const RUN_ARTEFACTS = ["status.json", "verify.json", "verify.md", "agent.jsonl", "agent.raw.jsonl", "agent.err",
-  "claude.jsonl", "claude.err", "entrypoint.json", "entrypoint.err"];
+  "claude.jsonl", "claude.err", "entrypoint.json", "entrypoint.err", "salvage.json"];
 
 type EntrypointState = { run: string; stage: string; exitCode: number | null };
 /** Schritte, die image/entrypoint.sh in entrypoint.json schreibt. Andere Werte werden nie im Rohtext weitergegeben. */
@@ -527,6 +541,11 @@ async function launchForPhase(
   if (phase === "build" && (mode === "rework" || mode === "change-request") && !prUrl) {
     prUrl = (await findPr(repo, issue.number, "open"))?.url;
   }
+  if (phase === "build" && mode === "report") {
+    const s = getState(cfg, repo, issue.number).salvage;
+    if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
+    return launch(cfg, repo, issue, phase, mode, prUrl, salvageNote(issue.number, s, prUrl), opts);
+  }
   return launch(cfg, repo, issue, phase, mode, prUrl, undefined, opts);
 }
 
@@ -548,6 +567,117 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
     } catch {}
   }
   return null;
+}
+
+// ---------- Lauf ohne Ergebnis-Meldung (Issue #8) ----------
+
+/**
+ * Letzte Textausgaben des Agenten aus agent.raw.jsonl (Claude, Codex, Gemini), ohne Tool-Aufrufe und Tool-Ausgaben.
+ * Zeigt, wo der Agent stand, auch wenn die CLI kein Abschlussereignis mehr geschrieben hat.
+ */
+export function agentTail(raw: string, messages = 3, maxChars = 1500): string {
+  const texts: string[] = [];
+  let geminiDelta = false;
+  for (const line of raw.split("\n")) {
+    let ev: any;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (!ev || typeof ev !== "object") continue;
+    let text = "";
+    if (ev.type === "assistant" && Array.isArray(ev.message?.content)) {
+      text = ev.message.content.filter((p: any) => p?.type === "text" && typeof p.text === "string").map((p: any) => p.text).join("\n");
+    } else if (ev.type === "item.completed" && ev.item?.type === "agent_message" && typeof ev.item.text === "string") {
+      text = ev.item.text;
+    } else if (ev.type === "message" && ev.role === "assistant" && typeof ev.content === "string") {
+      if (ev.delta && geminiDelta && texts.length) { texts[texts.length - 1] += ev.content; continue; }
+      text = ev.content;
+      geminiDelta = !!ev.delta && !!text.trim();
+    }
+    if (ev.type !== "message") geminiDelta = false;
+    if (text.trim()) texts.push(text);
+  }
+  return texts.slice(-messages).map((t) => t.trim()).join("\n\n").slice(-maxChars);
+}
+
+/** Fremdtext für einen Codeblock im öffentlichen Kommentar: Zugangsdaten entfernen, Marker und Codezäune entschärfen. */
+const safeBlock = (text: string, maxChars = 3000) =>
+  neutralizeMarkers(redact(text.slice(0, maxChars))).replace(/```/g, "'''").replace(/\s+$/, "");
+
+type SalvageReport = Salvage & { diffstat: string; status: string; uncommittedStat: string; note: string };
+
+/** Liest salvage.json des Sicherungs-Containers und übernimmt nur geprüfte Werte. */
+function readSalvage(dir: string): SalvageReport | null {
+  const s = readJobJson(join(dir, "salvage.json"), 100_000);
+  if (!s || typeof s !== "object") return null;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  return {
+    pushed: s.pushed === true,
+    head: typeof s.head === "string" && /^[0-9a-f]{40}$/.test(s.head) ? s.head : null,
+    base: typeof s.base === "string" && /^[\w./-]{1,100}$/.test(s.base) ? s.base : null,
+    commits: Number.isInteger(s.commits) && s.commits >= 0 ? s.commits : null,
+    at: new Date().toISOString(),
+    diffstat: str(s.diffstat), status: str(s.status), uncommittedStat: str(s.uncommittedStat), note: str(s.note).slice(0, 500),
+  };
+}
+
+/**
+ * Sichert nach einem Bau-Lauf ohne Ergebnis-Meldung den Arbeitsstand: kurzer Container aus dem Job-Image auf demselben
+ * Job-Ordner (image/secure-work.sh). Der Runner selbst führt im Repo des Agenten kein git aus (er läuft als root).
+ */
+async function secureWork(cfg: Config, c: Container, dir: string): Promise<SalvageReport | null> {
+  rmSync(join(dir, "salvage.json"), { force: true });
+  try {
+    const ghToken = (await gh(["auth", "token"])).trim();
+    await docker([
+      "run", "--rm", "--label", "sf.salvage=1", "--label", `sf.repo=${c.repo}`, "--label", `sf.issue=${c.issue}`,
+      ...agentLimits(cfg),
+      "-e", `REPO=${c.repo}`, "-e", `BRANCH=factory/${c.issue}`, "-e", "GH_TOKEN",
+      "-v", `${dir}:/work`, "--entrypoint", "/factory/secure-work.sh", await imageFor(cfg, c.repo),
+    ], { GH_TOKEN: ghToken }, 5 * 60_000);
+  } catch (e) {
+    log("salvage:error", { repo: c.repo, issue: c.issue, error: redact(String(e)).slice(0, 500) });
+  }
+  const salvage = readSalvage(dir);
+  log("salvage:done", { repo: c.repo, issue: c.issue, pushed: salvage?.pushed ?? false, head: salvage?.head ?? null, commits: salvage?.commits ?? null });
+  return salvage;
+}
+
+/** Abschnitt „Gesicherter Arbeitsstand" im Fehlerkommentar. */
+function salvageSection(issue: number, s: SalvageReport | null): string {
+  const branch = `factory/${issue}`;
+  if (!s) return `#### Arbeitsstand\n\nDer Arbeitsstand konnte nicht gesichert werden (Sicherung lief nicht oder ohne Ergebnis). ` +
+    `Der lokale Job-Ordner mit Branch \`${branch}\` bleibt erhalten.\n\n`;
+  const block = (title: string, text: string) => text.trim() ? `${title}\n\`\`\`\n${safeBlock(text)}\n\`\`\`\n\n` : "";
+  const commits = s.commits !== null ? ` (${s.commits} Commits gegenüber \`${s.base ?? "Basis"}\`)` : "";
+  const head = s.head ? ` auf \`${s.head.slice(0, 7)}\`` : "";
+  const line = s.pushed
+    ? `Vorhandene Commits sind gepusht: Branch \`${branch}\`${head}${commits}.`
+    : `Branch \`${branch}\`${head} wurde nicht gepusht${commits}.`;
+  const note = s.note ? ` ${neutralizeMarkers(redact(s.note)).replace(/[`\r\n]/g, " ")}` : "";
+  return `#### Gesicherter Arbeitsstand\n\n${line}${note}\n\n` +
+    block("Diff-Statistik (Commits gegenüber der Basis):", s.diffstat) +
+    (s.status.trim()
+      ? block("Nicht committete Änderungen (bleiben unverändert im lokalen Job-Baum, `git status --short`):", s.status) +
+        block("Diff-Statistik der nicht committeten Änderungen:", s.uncommittedStat)
+      : "Keine nicht committeten Änderungen.\n\n");
+}
+
+/** Hinweis im Auftrag für den Nachforderungs-Lauf. */
+export function salvageNote(issue: number, s?: Salvage, prUrl?: string): string {
+  const where = s?.pushed && s.head
+    ? `Gesicherter Stand: Branch factory/${issue} auf ${s.head.slice(0, 7)} gepusht${s.commits !== null ? ` (${s.commits} Commits gegenüber ${s.base ?? "der Basis"})` : ""}.`
+    : `Gesicherter Stand: lokaler Branch factory/${issue} im Job-Ordner (nicht gepusht).`;
+  return `${where}${prUrl ? ` Offener PR: ${prUrl}.` : ""} Zuerst nur die Ergebnis-Meldung, nicht neu bauen.`;
+}
+
+/** Warum ein Lauf ohne Ergebnis-Meldung endete, soweit aus Exit-Code und Abschlussereignis der CLI erkennbar. */
+function noResultCause(c: Container, result: any, status: { status?: string; step?: string }): string {
+  const last = status.step && STEPS[status.step] ? `Schritt „${STEPS[status.step]}"`
+    : status.status && STATUS[status.status] ? `Status „${STATUS[status.status].name}"` : "kein Zwischenstand";
+  if (c.exitCode === 137) return `Der Agent-Prozess wurde hart beendet (Exit-Code 137, z. B. Speicherlimit des Containers). Zuletzt gemeldet: ${last}.`;
+  if (result && result.is_error === false) return `Die Agent-CLI hat die Sitzung regulär beendet, ohne vorher \`factory-report\` mit einem Endstand aufzurufen. Zuletzt gemeldet: ${last}.`;
+  const subtype = typeof result?.subtype === "string" && /^[a-z_]{1,40}$/.test(result.subtype) ? `, Abschluss \`${result.subtype}\`` : "";
+  const final = result?.type === "result" && (result.num_turns !== undefined || subtype) ? "" : ", ohne Abschlussereignis der CLI";
+  return `Die Agent-CLI endete mit Exit-Code ${c.exitCode}${subtype}${final}. Zuletzt gemeldet: ${last}.`;
 }
 
 /** Wertet einen beendeten Container aus und räumt ihn weg. `reason` = Grund, warum der Runner ihn beendet hat. */
@@ -584,10 +714,18 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
   const ended = !problem;
   const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
+  // Fehlergrund für factory-stats (Issue #8). Ältere Einträge ohne Grund zählen weiter nur als fehlgeschlagen.
+  const failReason = ended ? undefined
+    : reason ? "timeout" // der Runner beendet Läufe nur wegen des Zeitlimits
+    : preAgentFailure ? "pre-agent" : noResult ? "no-result" : cliError ? "agent-error" : "checks";
+  // Der Agent hat gearbeitet, aber keinen Endstand gemeldet (auch nach Zeitlimit): Arbeitsstand sichern, Ergebnis nachfordern
+  const missingReport = !ended && agentRan && !preAgentFailure && (noResult || failReason === "timeout");
+  const secureBuild = missingReport && c.phase === "build";
+  const cause = noResult ? noResultCause(c, result, status) : null;
 
   log("job:finished", {
     repo: c.repo, issue: c.issue, phase: c.phase, provider: c.provider ?? "claude", exitCode: c.exitCode, status: metricStatus, problem,
-    run: c.runId ?? null, stage: ep?.stage ?? null,
+    reason: failReason ?? null, cause, run: c.runId ?? null, stage: ep?.stage ?? null,
     minutes: result.duration_ms ? Math.round(result.duration_ms / 60000) : null,
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null,
   });
@@ -603,7 +741,7 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
     mkdirSync(runsDir, { recursive: true });
     writeFileSync(join(runsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}__${c.repo.replace("/", "__")}__${c.issue}__${c.phase}.json`), JSON.stringify({
       repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, exitCode: c.exitCode,
-      status: metricStatus, problem, reported: status,
+      status: metricStatus, reason: failReason ?? null, problem, cause, reported: status,
       result: typeof result.result === "string" ? redact(result.result.slice(0, 4000)) : null,
       turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, errTail,
     }, null, 2));
@@ -612,7 +750,7 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
   const seconds = Math.max(0, Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000));
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
-    status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
+    status: metricStatus, reason: failReason, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? cfg.model, provider: c.provider ?? "claude",
   }) + "\n");
 
@@ -648,7 +786,7 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
           repo: c.repo, issue: c.issue, phase: c.phase,
           from: currentProvider, to: nextProvider, reason: fallbackReason,
         });
-        const mode = (["new", "answer", "change-request", "retry", "rework"].includes(c.mode) ? c.mode : "retry") as Mode;
+        const mode = (MODES.includes(c.mode as Mode) ? c.mode : "retry") as Mode;
         const started = await launchForPhase(cfg, c.repo, issue, c.phase, mode, undefined, {
           provider: nextProvider, isFallback: true, env,
         });
@@ -657,19 +795,33 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
       }
     }
 
-    setState(cfg, c.repo, c.issue, {});
+    // Nur im Bau wird gesichert (Push vorhandener Commits). Prüfung und Abnahme committen und pushen nie.
+    const salvage = secureBuild ? await secureWork(cfg, c, dir) : null;
+    // Der nächste Bau-Versuch fordert dann zuerst nur die Ergebnis-Meldung an (siehe tickRepo, Modus "report")
+    setState(cfg, c.repo, c.issue, secureBuild
+      ? { salvage: { pushed: salvage?.pushed ?? false, head: salvage?.head ?? null, base: salvage?.base ?? null,
+        commits: salvage?.commits ?? null, at: new Date().toISOString() } }
+      : {});
     const triedNote = (fallbackReason || prevTried.length > 0)
       ? `\n\n**Versuchte Anbieter:** ${tried.join(" → ")}${fallbackReason ? " (alle verfügbaren Anbieter erschöpft)" : ""}`
       : "";
-    let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
+    const finalText = typeof result.result === "string" ? result.result.slice(-1500) : "";
+    // Ohne Ergebnis-Meldung zeigen die letzten Textausgaben des Agenten, wo er stand
+    let detail = missingReport ? agentTail(rawTail) || finalText : finalText;
     if (!detail) detail = errTail.slice(-800);
-    detail = neutralizeMarkers(redact(detail)).replace(/```/g, "'''").trim();
+    detail = safeBlock(detail).trim();
+    let body = `### ⚠️ Der Lauf wurde ohne gültiges Ergebnis beendet\n\n**Grund:** ${problem}${triedNote}\n\n`;
+    if (cause) body += `**Befund:** ${cause}\n\n`;
+    if (secureBuild) body += salvageSection(c.issue, salvage);
+    if (detail) body += (missingReport ? "Letzte Ausgabe des Agenten:" : "Letzte Ausgabe:") + "\n```\n" + detail + "\n```\n\n";
+    const errShown = safeBlock(errTail.slice(-800)).trim();
+    if (missingReport && errShown && errShown !== detail) body += "Fehlerausgabe:\n```\n" + errShown + "\n```\n\n";
+    body += secureBuild
+      ? `_Schreib einen Kommentar mit einem Hinweis. Dann setzt die Factory auf diesem Stand auf und fordert zuerst nur die Ergebnis-Meldung an, statt neu zu bauen._`
+      : `_Schreib einen Kommentar mit einem Hinweis, dann versucht die Factory es erneut._`;
     await setStage(c.repo, issue, "failed");
     await syncBoard(cfg, issue.url, "failed");
-    await comment(c.repo, c.issue, `failed:${c.phase}`,
-      `### ⚠️ Der Lauf wurde ohne gültiges Ergebnis beendet\n\n**Grund:** ${problem}${triedNote}\n\n` +
-      (detail ? "Letzte Ausgabe:\n```\n" + detail + "\n```\n\n" : "") +
-      `_Schreib einen Kommentar mit einem Hinweis, dann versucht die Factory es erneut._`);
+    await comment(c.repo, c.issue, `failed:${c.phase}`, body);
   }
   await docker(["rm", "-f", c.name]).catch(() => {});
 }
@@ -928,7 +1080,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (current === "accepting") { phase = "accept"; prUrl = (await findPr(repo, issue.number, "open"))?.url; }
     else if (answered && current === "question") { phase = (marker?.phase as Phase) ?? "check"; mode = "answer"; }
     else if (answered && current === "rejected") { phase = "check"; mode = "answer"; }
-    else if (answered && current === "failed") { phase = (marker?.phase as Phase) ?? "build"; mode = "retry"; }
+    else if (answered && current === "failed") {
+      phase = (marker?.phase as Phase) ?? "build";
+      // Lauf ohne Ergebnis-Meldung mit gesichertem Stand: zuerst nur das Ergebnis nachfordern (Issue #8)
+      mode = phase === "build" && getState(cfg, repo, issue.number).salvage ? "report" : "retry";
+    }
     else if (answered && current === "review") {
       prUrl = (await findPr(repo, issue.number, "open"))?.url;
       if (prUrl) { phase = "build"; mode = "change-request"; }

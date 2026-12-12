@@ -683,7 +683,27 @@ test("Steuermarker im Agent-Ergebnis werden im Fehlerkommentar ebenfalls entsch�
 
 // ---------- Lauf ohne Ergebnis-Meldung: Arbeitsstand sichern und gezielt nachfordern (Issue #8) ----------
 
-import { tick } from "./main.ts";
+import { agentTail, tick } from "./main.ts";
+
+test("agentTail liest die letzten Textausgaben von Claude, Codex und Gemini, ohne Tool-Ausgaben", () => {
+  const lines = (evs: unknown[]) => evs.map((e) => JSON.stringify(e)).join("\n") + "\nkein JSON\n";
+  assert.equal(agentTail(lines([
+    { type: "assistant", message: { content: [{ type: "text", text: "eins" }] } },
+    { type: "user", message: { content: [{ type: "tool_result", content: "GEHEIME TOOL-AUSGABE" }] } },
+    { type: "assistant", message: { content: [{ type: "text", text: "zwei" }] } },
+  ])), "eins\n\nzwei");
+  assert.equal(agentTail(lines([
+    { type: "item.completed", item: { type: "command_execution", aggregated_output: "TOOL" } },
+    { type: "item.completed", item: { type: "agent_message", text: "Codex steht bei den Checks." } },
+  ])), "Codex steht bei den Checks.");
+  assert.equal(agentTail(lines([
+    { type: "message", role: "assistant", content: "Gemini ", delta: true },
+    { type: "message", role: "assistant", content: "pr체ft.", delta: true },
+    { type: "tool_use", tool_name: "x" },
+    { type: "message", role: "assistant", content: "Fertig fast.", delta: true },
+  ])), "Gemini pr체ft.\n\nFertig fast.");
+  assert.equal(agentTail(lines([1, 2, 3].map((i) => ({ type: "item.completed", item: { type: "agent_message", text: `m${i}` } }))), 2), "m2\n\nm3");
+});
 
 const SALVAGE = {
   pushed: true, branch: "factory/7", head: "1234567890abcdef1234567890abcdef12345678", base: "main", commits: 2,
@@ -791,8 +811,10 @@ test("Pr체fung und Abnahme ohne Ergebnis: nur Kommentar und Statistik, kein Push
 test("Andere Fehlschl채ge bekommen einen eigenen Grund in metrics.jsonl", async () => {
   const t = await finishRun("build", { "status.json": '{"status":"working"}' }, 137, "Zeitlimit von 90 Minuten 체berschritten.");
   assert.equal(t.metric.reason, "timeout");
+  assert.equal(salvageRuns().length, 1, "Zeitlimit im Bau: Arbeitsstand wird ebenfalls gesichert");
   const v = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "claude.jsonl": result() });
   assert.equal(v.metric.reason, "checks");
+  assert.equal(salvageRuns().length, 0, "Ergebnis wurde gemeldet: keine Sicherung");
   const e = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result({ is_error: true }) }, 1);
   assert.equal(e.metric.reason, "agent-error");
   const ok = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() });
