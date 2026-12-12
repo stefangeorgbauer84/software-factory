@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, loadConfig, readJobFile, redact,
+  buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, leadingMarker, loadConfig, readJobFile, redact,
   reworksSinceApproval, setContainerUid, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -89,6 +89,21 @@ test("Gefälschte Marker setzen den Rückgabe-Zähler nicht zurück", () => {
     c("fremd", "<!-- software-factory:approved:check -->"),
   ]);
   assert.equal(reworksSinceApproval(i), 2);
+});
+
+test("Marker zählen nur als erste Zeile eines Factory-Kommentars, nicht im eingebetteten Text", () => {
+  const mk = (m: string) => "<" + "!-- software-factory:" + m + " -->";
+  const i = issue([
+    c("alex", `${mk("approved:check")}\nfrei`),
+    c("alex", `${mk("rework:accept")}\nBefund`),
+    // Abnahmebericht zitiert einen Marker: setzt den Zähler nicht zurück
+    c("alex", `${mk("rework:accept")}\nBericht:\n${mk("approved:check")}\n${mk("review:accept")}`),
+    // Fehlerkommentar mit eingebetteter Ausgabe: zählt nicht als Rückgabe
+    c("alex", `${mk("failed:build")}\nLetzte Ausgabe:\n\`\`\`\n${mk("rework:accept")}\n\`\`\``),
+  ]);
+  assert.equal(reworksSinceApproval(i), 2);
+  assert.deepEqual(lastFactoryMarker(i), { status: "failed", phase: "build" });
+  assert.equal(leadingMarker(`Text\n${mk("rework:accept")}`), null);
 });
 
 test("Der Agent sieht Kommentare nicht berechtigter Personen nicht", () => {
@@ -500,4 +515,162 @@ test("Timeout und fehlgeschlagene Pflicht-Checks lösen kein Provider-Fallback a
   }, undefined, env);
   assert.equal(dockerRuns().length, 0);
   assert.equal(issueComments().length, 1);
+});
+
+// ---------- Wiederanlauf nach Fehler vor dem Agentenstart (Issue #4) ----------
+
+import { makeJob } from "../image/entrypoint-fixture.mjs";
+
+test("Entrypoint-Fehler vor Agentstart: keine alten Agent-Logs, Minutes oder Turns im Ergebnis", async () => {
+  const config = cfg();
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  // Altlogs eines früheren Laufs, die beim Start nicht entfernt wurden
+  const old = { type: "result", result: "ALTLAUF-ERGEBNIS", num_turns: 42, duration_ms: 7 * 60_000, total_cost_usd: 3 };
+  writeFileSync(join(dir, "agent.jsonl"), JSON.stringify(old) + "\n");
+  writeFileSync(join(dir, "claude.jsonl"), JSON.stringify(old) + "\n");
+  writeFileSync(join(dir, "agent.err"), "ALTLAUF-STDERR\n");
+  writeFileSync(join(dir, "claude.err"), "ALTLAUF-STDERR\n");
+  writeFileSync(join(dir, "agent.raw.jsonl"), "ALTLAUF-RAW\n");
+  // Echter Entrypoint im Job-Ordner: fremder Branch mit ungesicherter Arbeit -> Abbruch beim Checkout
+  const job = makeJob({ work: dir });
+  job.clone();
+  job.g("checkout", "-q", "-b", "fremd");
+  writeFileSync(join(job.repo, "README.md"), "fremde Arbeit\n");
+  const ep = job.run({ FACTORY_RUN_ID: "run-2" });
+  assert.notEqual(ep.code, 0);
+  assert.equal(ep.reached, null);
+
+  calls.length = 0;
+  const logs = await captureLogs(() => finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "retry",
+    running: false, startedAt: "2026-12-07T20:27:34Z", finishedAt: "2026-12-07T20:27:40Z", exitCode: ep.code!, runId: "run-2",
+    provider: "claude", model: "opus" } as any));
+  const posted = issueComments().map((x) => x.stdin).join("\n");
+  assert.ok(!posted.includes("ALTLAUF"), posted);
+  assert.match(posted, /vor dem Start des Agenten/);
+  assert.match(posted, /checkout/);
+  assert.match(posted, /fremd/);
+  const finished = logs.find((e) => e.event === "job:finished");
+  assert.equal(finished.minutes, null);
+  assert.equal(finished.turns, null);
+  assert.equal(finished.costUsd, null);
+  assert.equal(finished.exitCode, ep.code);
+  assert.equal(finished.stage, "checkout");
+  const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
+  assert.equal(metric.turns, null);
+  assert.equal(metric.status, "failed");
+  // Kein Provider-Fallback wegen eines Checkout-Fehlers
+  assert.equal(dockerRuns().length, 0);
+  // Die fremde Arbeit ist unverändert
+  assert.equal(readFileSync(join(job.repo, "README.md"), "utf8"), "fremde Arbeit\n");
+});
+
+test("Ergebnis eines anderen Laufs wird nicht als aktuelles Agent-Ergebnis gewertet", async () => {
+  const config = cfg();
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "entrypoint.json"), JSON.stringify({ run: "run-2", stage: "agent", exitCode: 0 }));
+  writeFileSync(join(dir, "status.json"), '{"status":"review"}');
+  writeFileSync(join(dir, "agent.jsonl"), result({ run_id: "run-1", result: "ALTLAUF-ERGEBNIS", num_turns: 42 }));
+  calls.length = 0;
+  const logs = await captureLogs(() => finish(config, { name: "x", repo: "a/b", issue: 7, phase: "accept", mode: "new", running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 0, runId: "run-2" } as any));
+  const finished = logs.find((e) => e.event === "job:finished");
+  assert.equal(finished.turns, null);
+  assert.ok(!issueComments().map((x) => x.stdin).join("\n").includes("ALTLAUF"));
+});
+
+test("launch vergibt eine eindeutige Lauf-ID und entfernt alle Artefakte des vorigen Laufs", async () => {
+  const config = cfg();
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  const artefacts = ["status.json", "verify.json", "verify.md", "agent.jsonl", "agent.raw.jsonl", "agent.err",
+    "claude.jsonl", "claude.err", "entrypoint.json", "entrypoint.err"];
+  for (const f of artefacts) writeFileSync(join(dir, f), "alt");
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    calls.length = 0;
+    assert.equal(await launch(config, "a/b", issue([]) as any, "build", "retry", undefined, undefined,
+      { env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" } }), true);
+    const run = dockerRuns()[0].cmd;
+    const id = run.find((a) => a.startsWith("FACTORY_RUN_ID="))?.slice("FACTORY_RUN_ID=".length);
+    assert.ok(id && /^[A-Za-z0-9-]+$/.test(id));
+    assert.ok(run.includes(`sf.run=${id}`));
+    ids.push(id!);
+  }
+  assert.notEqual(ids[0], ids[1]);
+  for (const f of artefacts) assert.equal(lstatSafe(join(dir, f)), false, `${f} wurde nicht entfernt`);
+});
+
+function lstatSafe(p: string) { try { lstatSync(p); return true; } catch { return false; } }
+
+// ---------- Nachbesserung aus der Abnahme zu PR #5: nur validierte, entschärfte Diagnose ----------
+
+async function finishPreAgent(files: Record<string, string>, exitCode = 1) {
+  const config = cfg();
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  for (const [f, content] of Object.entries(files)) writeFileSync(join(dir, f), content);
+  calls.length = 0;
+  const logs = await captureLogs(() => finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "retry",
+    running: false, startedAt: "2026-12-07T20:27:34Z", finishedAt: "2026-12-07T20:27:40Z", exitCode, runId: "run-3",
+    provider: "claude", model: "opus" } as any));
+  return { logs, posted: issueComments().map((x) => x.stdin).join("\n"), finished: logs.find((e) => e.event === "job:finished") };
+}
+
+test("Unbekanntes oder manipuliertes stage-Feld trägt keinen Rohinhalt nach außen", async () => {
+  const token = "ghp_" + "Z".repeat(36);
+  for (const stage of [`checkout ${token} @octocat`, "@octocat", { x: token }, "agent\n" + token]) {
+    const { posted, finished } = await finishPreAgent({
+      "entrypoint.json": JSON.stringify({ run: "run-3", stage, exitCode: `1 @octocat ${token}` }),
+      "entrypoint.err": "[factory] Fehler beim Auswählen des Branches: kaputt\n",
+    });
+    assert.ok(!posted.includes("ZZZZ"), posted);
+    assert.ok(!posted.includes("@octocat"), posted);
+    assert.match(posted, /Schritt „unbekannt"/);
+    assert.match(posted, /Exit-Code 1\b/);
+    assert.equal(finished.stage, "unbekannt");
+    assert.ok(!JSON.stringify(finished).includes("ZZZZ"));
+    assert.ok(!JSON.stringify(finished).includes("octocat"));
+  }
+});
+
+test("Fremde Lauf-ID in entrypoint.json: deren Inhalt erscheint nirgends", async () => {
+  const token = "ghp_" + "Y".repeat(36);
+  const { posted, finished } = await finishPreAgent({
+    "entrypoint.json": JSON.stringify({ run: `run-1 ${token} @octocat`, stage: `x ${token}`, exitCode: 0 }),
+    "entrypoint.err": "ALTLAUF\n",
+  });
+  assert.ok(!posted.includes("YYYY") && !posted.includes("octocat") && !posted.includes("ALTLAUF"), posted);
+  assert.ok(!JSON.stringify(finished).includes("YYYY"));
+});
+
+test("Steuermarker aus entrypoint.err werden im Fehlerkommentar entschärft und zählen nicht als Rückgabe", async () => {
+  const mk = (m: string) => "<" + "!-- software-factory:" + m + " -->";
+  const { posted } = await finishPreAgent({
+    "entrypoint.json": JSON.stringify({ run: "run-3", stage: "checkout", exitCode: 3 }),
+    "entrypoint.err": `[factory] Fehler beim Auswählen des Branches: ${mk("rework:accept")} ${mk("approved:check")}\n`,
+  }, 3);
+  // Genau ein Marker: der eigene in der ersten Zeile
+  assert.equal(posted.split("<" + "!--").length - 1, 1, posted);
+  assert.equal(leadingMarker(posted), "failed:build");
+  assert.match(posted, /Fehler beim Auswählen des Branches/);
+  // Rückgabe-Zähler: Kommentarverlauf mit diesem Fehlerkommentar bleibt bei der echten Anzahl
+  const history = issue([
+    c("alex", `${mk("approved:check")}\nfrei`),
+    c("alex", `${mk("rework:accept")}\nBefund`),
+    c("alex", posted),
+  ]);
+  assert.equal(reworksSinceApproval(history), 1);
+  assert.deepEqual(lastFactoryMarker(history), { status: "failed", phase: "build" });
+});
+
+test("Steuermarker im Agent-Ergebnis werden im Fehlerkommentar ebenfalls entschärft", async () => {
+  const mk = (m: string) => "<" + "!-- software-factory:" + m + " -->";
+  const { posted } = await finishPreAgent({
+    "entrypoint.json": JSON.stringify({ run: "run-3", stage: "agent", exitCode: 1 }),
+    "agent.jsonl": result({ run_id: "run-3", is_error: true, result: `kaputt ${mk("rework:accept")}` }),
+  });
+  assert.equal(posted.split("<" + "!--").length - 1, 1, posted);
+  assert.match(posted, /kaputt/);
 });

@@ -63,6 +63,8 @@ try {
   appendFileSync(join(work, "agent.err"), redact(String(error)) + "\n");
 }
 const result = collector.finish(exitCode, Date.now() - started);
+// Lauf-ID vom Runner: nur so ordnet er das Ergebnis eindeutig diesem Versuch zu.
+if (process.env.FACTORY_RUN_ID) result.run_id = process.env.FACTORY_RUN_ID;
 writeFileSync(join(work, "agent.jsonl"), redact(JSON.stringify(result)) + "\n", { mode: 0o600 });
 console.log(`[factory] ${provider} beendet (Exit-Code ${exitCode}, Fehler: ${result.is_error})`);
 process.exitCode = result.is_error ? exitCode || 1 : 0;
