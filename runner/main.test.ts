@@ -312,6 +312,52 @@ test("loadConfig validiert providerOrder und lädt Änderungen heiß neu", () =>
   assert.throws(() => loadConfig(file), /Doppelter/);
 });
 
+test("loadConfig loggt ungültige und nicht unterstützte efforts genau einmal", () => {
+  const dir = tmp();
+  const file = join(dir, "config.json");
+  writeFileSync(file, JSON.stringify({ repos: ["a/b"], efforts: { claude: "ultra", gemini: "medium" } }));
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (line: string) => { lines.push(String(line)); };
+  try {
+    const loaded = loadConfig(file);
+    loadConfig(file); // Hot-Reload im nächsten Poll: keine erneute Meldung
+    assert.deepEqual(loaded.efforts, { claude: "ultra", gemini: "medium" });
+  } finally { console.log = original; }
+  const warnings = lines.map((l) => JSON.parse(l)).filter((e) => e.event === "config:warning");
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0].warning, /efforts\.claude: ungültiger Wert/);
+  assert.match(warnings[1].warning, /effort wird für gemini nicht unterstützt/);
+});
+
+test("launch gibt den Claude-Effort als EFFORT an den Container, andere Anbieter bekommen keinen", async () => {
+  const efforts = { claude: "medium", gemini: "high" };
+  calls.length = 0;
+  await launch(cfg({ providerOrder: ["claude"], efforts }), "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+    env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" },
+  });
+  assert.ok(dockerRuns()[0].cmd.includes("EFFORT=medium"));
+  assert.ok(dockerRuns()[0].cmd.includes("MODEL=opus"));
+
+  calls.length = 0;
+  await launch(cfg({ providerOrder: ["gemini"], efforts }), "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+    env: { GEMINI_API_KEY: "g" },
+  });
+  assert.ok(dockerRuns()[0].cmd.includes("EFFORT="));
+
+  calls.length = 0;
+  await launch(cfg({ providerOrder: ["claude"], efforts: { claude: "ultra" } }), "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+    env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" },
+  });
+  assert.ok(dockerRuns()[0].cmd.includes("EFFORT="));
+
+  calls.length = 0;
+  await launch(cfg({ providerOrder: ["claude"] }), "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+    env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" },
+  });
+  assert.ok(dockerRuns()[0].cmd.includes("EFFORT="));
+});
+
 test("launch überspringt beim Erststart nicht angemeldete Anbieter in providerOrder", async () => {
   const config = cfg({
     providerOrder: ["gemini", "claude", "codex"],

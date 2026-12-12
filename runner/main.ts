@@ -10,7 +10,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
-  agentAuthArgs, availableProviders, explicitProviderFor, modelFor,
+  agentAuthArgs, availableProviders, effortFor, effortWarnings, explicitProviderFor, modelFor,
   nextAvailableProvider, providerOf, providerOrderOf, quotaErrorReason, type Provider,
 } from "./providers.ts";
 import { redact as redactAgentText } from "../image/agent-utils.mjs";
@@ -26,6 +26,8 @@ export type Config = {
   providerOrder?: Provider[];
   /** Modell je Anbieter; `model` gilt nur für den Standard-Anbieter. Leer = Vorgabe der CLI. */
   models?: Partial<Record<Provider, string>>;
+  /** Effort je Anbieter (`low`, `medium`, `high`, `xhigh`, `max`). Nur Claude unterstützt ihn. Leer = Vorgabe der CLI. */
+  efforts?: Partial<Record<Provider, string>>;
   codexAuthDir?: string;
   geminiAuthDir?: string;
   model: string;
@@ -86,9 +88,17 @@ function log(event: string, data: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ t: new Date().toISOString(), event, ...data }));
 }
 
+/** Bereits geloggte Konfig-Hinweise: die Konfig wird bei jedem Poll neu gelesen, jeder Hinweis erscheint nur einmal. */
+const loggedConfigWarnings = new Set<string>();
+
 export function loadConfig(path = CONFIG_PATH): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
   providerOrderOf(c);
+  for (const warning of effortWarnings(c)) {
+    if (loggedConfigWarnings.has(warning)) continue;
+    loggedConfigWarnings.add(warning);
+    log("config:warning", { warning });
+  }
   return {
     label: "factory", maxParallel: 2, model: modelFor({ ...c, model: undefined }, providerOf(c)), workflow: "starter-kit", pollSeconds: 60,
     jobTimeoutMinutes: 90, image: "software-factory-job:latest", dataDir: "/var/lib/software-factory",
@@ -473,6 +483,7 @@ async function launch(
     }
   }
   const model = modelFor(cfg, provider);
+  const effort = effortFor(cfg, provider);
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
@@ -503,12 +514,12 @@ async function launch(
     "--label", `sf.provider=${provider}`, "--label", `sf.model=${model}`, "--label", `sf.run=${runId}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `MODEL=${model}`, "-e", `EFFORT=${effort}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", `AGENT_PROVIDER=${provider}`, "-e", `FACTORY_RUN_ID=${runId}`, "-e", "GH_TOKEN", ...authArgs,
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
-  log("job:started", { repo, issue: issue.number, phase, mode, provider, model, container: name, run: runId });
+  log("job:started", { repo, issue: issue.number, phase, mode, provider, model, effort, container: name, run: runId });
   return true;
 }
 
@@ -828,6 +839,7 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   const improveProvider = nextAvailableProvider(cfg) ?? providerOf(cfg);
   const authArgs = agentAuthArgs(cfg, process.env, improveProvider);
   const improveModel = modelFor(cfg, improveProvider);
+  const improveEffort = effortFor(cfg, improveProvider);
   rmSync(requested, { force: true });
   if (!cfg.factoryRepo) { log("improve:error", { error: "factoryRepo fehlt in der Config" }); return; }
   writeFileSync(lastRun, new Date().toISOString());
@@ -841,7 +853,7 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   const ghToken = (await gh(["auth", "token"])).trim();
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
-    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${improveModel}`, "-e", `AGENT_PROVIDER=${improveProvider}`, "-e", "GH_TOKEN", ...authArgs,
+    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${improveModel}`, "-e", `EFFORT=${improveEffort}`, "-e", `AGENT_PROVIDER=${improveProvider}`, "-e", "GH_TOKEN", ...authArgs,
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
     "--entrypoint", "/factory/improve.sh", cfg.image], { GH_TOKEN: ghToken });
   log("improve:started", { repo: cfg.factoryRepo });
