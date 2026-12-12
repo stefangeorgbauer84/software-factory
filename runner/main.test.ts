@@ -168,6 +168,8 @@ type Call = { cmd: string[]; stdin: string };
 const calls: Call[] = [];
 let headSha = "abc1234";
 let viewedIssue: any = issue([]);
+/** Optionale Antwort für einzelne Aufrufe (z. B. Sicherungs-Container oder Issue-Liste); undefined = Standard. */
+let spawnHook: ((cmd: string[]) => string | undefined) | null = null;
 const origBun = (globalThis as any).Bun;
 const mockSpawn = (cmd: string[], opts: any) => {
   const call: Call = { cmd, stdin: "" };
@@ -178,6 +180,8 @@ const mockSpawn = (cmd: string[], opts: any) => {
   if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = "[]";
   if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
   if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
+  const hooked = spawnHook?.(cmd);
+  if (hooked !== undefined) out = hooked;
   return {
     stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
     exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
@@ -282,7 +286,9 @@ function captureLogs(fn: () => Promise<void>): Promise<any[]> {
   return fn().finally(() => { console.log = orig; }).then(() => events);
 }
 
-const dockerRuns = () => calls.filter((x) => x.cmd[0] === "docker" && x.cmd[1] === "run");
+/** Gestartete Agent-Container (ohne den kurzen Sicherungs-Container nach einem Lauf ohne Ergebnis). */
+const dockerRuns = () => calls.filter((x) => x.cmd[0] === "docker" && x.cmd[1] === "run" && !x.cmd.includes("sf.salvage=1"));
+const salvageRuns = () => calls.filter((x) => x.cmd[0] === "docker" && x.cmd[1] === "run" && x.cmd.includes("sf.salvage=1"));
 const dockerRms = () => calls.filter((x) => x.cmd[0] === "docker" && x.cmd[1] === "rm");
 const issueComments = () => calls.filter((x) => x.cmd[0] === "gh" && x.cmd[1] === "issue" && x.cmd[2] === "comment");
 
@@ -673,4 +679,188 @@ test("Steuermarker im Agent-Ergebnis werden im Fehlerkommentar ebenfalls entsch�
   });
   assert.equal(posted.split("<" + "!--").length - 1, 1, posted);
   assert.match(posted, /kaputt/);
+});
+
+// ---------- Lauf ohne Ergebnis-Meldung: Arbeitsstand sichern und gezielt nachfordern (Issue #8) ----------
+
+import { tick } from "./main.ts";
+
+const SALVAGE = {
+  pushed: true, branch: "factory/7", head: "1234567890abcdef1234567890abcdef12345678", base: "main", commits: 2,
+  diffstat: " server.ts      | 12 ++++++++++++\n server.test.ts |  8 ++++++++\n 2 files changed, 20 insertions(+)",
+  status: " M README.md\n?? notiz.md", uncommittedStat: " README.md | 1 +\n 1 file changed, 1 insertion(+)", note: "",
+};
+
+/** Simuliert den Sicherungs-Container: schreibt salvage.json in den gemounteten Job-Ordner. */
+const salvageHook = (content: unknown) => (cmd: string[]) => {
+  if (cmd[0] !== "docker" || cmd[1] !== "run" || !cmd.includes("sf.salvage=1")) return undefined;
+  const mount = cmd[cmd.indexOf("-v") + 1];
+  writeFileSync(join(mount.slice(0, mount.lastIndexOf(":/work")), "salvage.json"), JSON.stringify(content));
+  return "";
+};
+
+/** Agent-Lauf, der normal endet, aber nie factory-report mit einem Endstand aufruft (wie open-knowledge-os#30). */
+async function finishWithoutResult(phase: "check" | "build" | "accept", config = cfg()) {
+  const dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "entrypoint.json"), JSON.stringify({ run: "run-8", stage: "agent", exitCode: 0 }));
+  // Letzter Zwischenstand, den der Agent gemeldet hat (kein Endstand der Phase)
+  const lastStep = { check: { status: "checking" }, build: { status: "working", step: "verifying" }, accept: { status: "accepting" } }[phase];
+  writeFileSync(join(dir, "status.json"), JSON.stringify(lastStep));
+  writeFileSync(join(dir, "agent.raw.jsonl"), [
+    { type: "assistant", message: { content: [{ type: "text", text: "Zwei SDK-Client-Verbindungen haben die Org-Treffer erhalten." }] } },
+    { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test" } }] } },
+    { type: "assistant", message: { content: [{ type: "text", text: "Ich nutze jetzt den QA-Skill und prüfe die Repository-Checks." }] } },
+  ].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  writeFileSync(join(dir, "agent.jsonl"), result({ run_id: "run-8", is_error: false, result: "Ich nutze jetzt den QA-Skill und prüfe die Repository-Checks." }));
+  calls.length = 0;
+  const logs = await captureLogs(() => finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode: "new", running: false,
+    startedAt: "2026-12-11T21:00:00Z", finishedAt: "2026-12-11T22:34:00Z", exitCode: 0, runId: "run-8",
+    provider: "claude", model: "opus" } as any, undefined, { CLAUDE_CODE_OAUTH_TOKEN: "tok" }));
+  const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
+  return { config, dir, logs, metric, posted: issueComments().map((x) => x.stdin).join("\n") };
+}
+
+test("AK-1: Bau-Lauf ohne Ergebnis-Meldung löst Branch-Push und Issue-Kommentar mit Diff-Statistik aus", async () => {
+  viewedIssue = issue([]);
+  spawnHook = salvageHook(SALVAGE);
+  try {
+    const { dir, posted, metric } = await finishWithoutResult("build");
+    // Branch-Push: genau ein kurzer Sicherungs-Container für den Job-Branch auf dem Job-Ordner
+    const runs = salvageRuns();
+    assert.equal(runs.length, 1);
+    const cmd = runs[0].cmd;
+    assert.ok(cmd.includes("--rm"));
+    assert.ok(cmd.includes("BRANCH=factory/7"));
+    assert.ok(cmd.includes(`${dir}:/work`));
+    assert.ok(cmd.includes("/factory/secure-work.sh"));
+    assert.ok(cmd.includes("GH_TOKEN"));
+    assert.ok(!cmd.some((a) => a.includes("ghp_testtoken")), "Token nie als Argument");
+    assert.ok(!cmd.includes("software-factory=1"), "Sicherung zählt nicht als Agent-Lauf");
+    assert.equal(dockerRuns().length, 0, "kein neuer Agent-Lauf");
+    // Issue-Kommentar: Grund, Push, Diff-Statistik, git status --short, letzte Zeilen der Agent-Ausgabe
+    assert.equal(leadingMarker(posted), "failed:build");
+    assert.match(posted, /kein Ergebnis gemeldet/);
+    assert.match(posted, /factory\/7/);
+    assert.match(posted, /1234567/);
+    assert.match(posted, /server\.ts\s+\| 12/);
+    assert.match(posted, /2 files changed/);
+    assert.match(posted, / M README\.md/);
+    assert.match(posted, /\?\? notiz\.md/);
+    assert.match(posted, /Zwei SDK-Client-Verbindungen/);
+    assert.match(posted, /QA-Skill/);
+    assert.equal(posted.split("<" + "!--").length - 1, 1, "nur der eigene Steuermarker");
+    // Statistik: eigener Grund
+    assert.equal(metric.status, "failed");
+    assert.equal(metric.reason, "no-result");
+  } finally { spawnHook = null; }
+});
+
+test("AK-1: Nicht gepushter Stand (auseinandergelaufen) wird ehrlich gemeldet", async () => {
+  viewedIssue = issue([]);
+  spawnHook = salvageHook({ ...SALVAGE, pushed: false, note: "Lokaler und gepushter Stand sind auseinandergelaufen, nicht gepusht." });
+  try {
+    const { posted } = await finishWithoutResult("build");
+    assert.match(posted, /nicht gepusht/);
+    assert.match(posted, /2 files changed/);
+  } finally { spawnHook = null; }
+});
+
+test("AK-1: Sicherung scheitert (kein salvage.json): Kommentar sagt das, Lauf wird trotzdem als ohne Ergebnis erfasst", async () => {
+  viewedIssue = issue([]);
+  const { posted, metric } = await finishWithoutResult("build");
+  assert.equal(salvageRuns().length, 1);
+  assert.match(posted, /Arbeitsstand konnte nicht gesichert werden/);
+  assert.equal(metric.reason, "no-result");
+});
+
+test("Prüfung und Abnahme ohne Ergebnis: nur Kommentar und Statistik, kein Push", async () => {
+  for (const phase of ["check", "accept"] as const) {
+    viewedIssue = issue([]);
+    spawnHook = salvageHook(SALVAGE);
+    try {
+      const { posted, metric } = await finishWithoutResult(phase);
+      assert.equal(salvageRuns().length, 0, `${phase}: kein Sicherungs-Container`);
+      assert.match(posted, /kein Ergebnis gemeldet/);
+      assert.match(posted, /QA-Skill/);
+      assert.equal(metric.reason, "no-result");
+    } finally { spawnHook = null; }
+  }
+});
+
+test("Andere Fehlschläge bekommen einen eigenen Grund in metrics.jsonl", async () => {
+  const t = await finishRun("build", { "status.json": '{"status":"working"}' }, 137, "Zeitlimit von 90 Minuten überschritten.");
+  assert.equal(t.metric.reason, "timeout");
+  const v = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "claude.jsonl": result() });
+  assert.equal(v.metric.reason, "checks");
+  const e = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result({ is_error: true }) }, 1);
+  assert.equal(e.metric.reason, "agent-error");
+  const ok = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() });
+  assert.equal(ok.metric.reason, undefined);
+});
+
+test("AK-2: Retry nach Lauf ohne Ergebnis nutzt den gesicherten Branch und fordert zuerst nur die Ergebnis-Meldung an", async () => {
+  const config = cfg({ repos: ["a/b"] });
+  spawnHook = salvageHook(SALVAGE);
+  viewedIssue = issue([]);
+  let first: Awaited<ReturnType<typeof finishWithoutResult>>;
+  try { first = await finishWithoutResult("build", config); } finally { spawnHook = null; }
+  // Der Job-Ordner (mit dem lokalen Repo) bleibt für den Retry erhalten
+  mkdirSync(join(first.dir, "repo"), { recursive: true });
+  writeFileSync(join(first.dir, "repo", "ungesichert.txt"), "bleibt");
+
+  // Mensch kommentiert → nächster Tick startet den Retry
+  const failed = { ...issue([c("alex", first.posted), c("alex", "Bitte Ergebnis melden.")]), labels: [{ name: "factory" }, { name: "factory:failed" }] };
+  spawnHook = (cmd) => {
+    if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "list") return cmd.includes("factory:review") ? "[]" : JSON.stringify([failed]);
+    return undefined;
+  };
+  const prevToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "tok";
+  calls.length = 0;
+  try { await captureLogs(() => tick(config)); } finally {
+    spawnHook = null;
+    if (prevToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN; else process.env.CLAUDE_CODE_OAUTH_TOKEN = prevToken;
+  }
+
+  const runs = dockerRuns();
+  assert.equal(runs.length, 1, "genau ein neuer Bau-Lauf");
+  const cmd = runs[0].cmd;
+  assert.ok(cmd.includes("PHASE=build"));
+  assert.ok(cmd.includes("BRANCH=factory/7"), "gesicherter Job-Branch");
+  assert.ok(cmd.includes(`${first.dir}:/work`), "derselbe Job-Ordner mit dem lokalen Stand");
+  assert.ok(cmd.includes("sf.mode=report"));
+  assert.equal(readFileSync(join(first.dir, "repo", "ungesichert.txt"), "utf8"), "bleibt");
+
+  const prompt = readFileSync(join(first.dir, "prompt.md"), "utf8");
+  assert.match(prompt, /Modus: .*ohne Ergebnis-Meldung/);
+  assert.match(prompt, /factory\/7/);
+  assert.match(prompt, /1234567/);
+  assert.match(prompt, /Zuerst nur die Ergebnis-Meldung/);
+  assert.match(prompt, /nicht neu/i);
+  // Die Regeln bleiben: factory-verify auf dem gepushten Commit vor built
+  assert.match(prompt, /factory-verify/);
+  assert.match(prompt, /built/);
+  assert.ok(!prompt.includes("Beginne mit `factory-report architecture"), "kein Neubau ab Architektur");
+  viewedIssue = issue([]);
+});
+
+test("Normaler Retry (ohne vorige Sicherung) bleibt ein gewöhnlicher Retry", async () => {
+  const config = cfg({ repos: ["a/b"] });
+  const failed = { ...issue([c("alex", "<" + "!-- software-factory:failed:build -->\nkaputt"), c("alex", "nochmal")]), labels: [{ name: "factory" }, { name: "factory:failed" }] };
+  spawnHook = (cmd) => {
+    if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "list") return cmd.includes("factory:review") ? "[]" : JSON.stringify([failed]);
+    return undefined;
+  };
+  const prevToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "tok";
+  calls.length = 0;
+  try { await captureLogs(() => tick(config)); } finally {
+    spawnHook = null;
+    if (prevToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN; else process.env.CLAUDE_CODE_OAUTH_TOKEN = prevToken;
+  }
+  assert.equal(dockerRuns().length, 1);
+  assert.ok(dockerRuns()[0].cmd.includes("sf.mode=retry"));
+  const prompt = readFileSync(join(config.dataDir, "jobs", "a__b__7", "prompt.md"), "utf8");
+  assert.ok(!prompt.includes("Zuerst nur die Ergebnis-Meldung"));
 });
