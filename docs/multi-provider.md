@@ -25,6 +25,9 @@ Antigravity selbst ist eine IDE ohne Kommandozeilenmodus und läuft deshalb loka
     "claude": "opus",
     "codex": ""
   },
+  "efforts": {
+    "claude": "medium"
+  },
   "codexAuthDir": "/etc/software-factory/codex",
   "geminiAuthDir": "/etc/software-factory/gemini"
 }
@@ -32,7 +35,8 @@ Antigravity selbst ist eine IDE ohne Kommandozeilenmodus und läuft deshalb loka
 
 - `providerOrder`: optionale, nicht-leere Liste aus `claude`, `codex`, `gemini` ohne Duplikate. Das erste Element ist der Standard-Anbieter (`provider` wird bei gesetztem `providerOrder` davon abgelöst; ohne `providerOrder` gilt weiterhin `[provider ?? "claude"]`).
 - `models.<anbieter>`: Modell je Anbieter; `model` gilt nur für den Standard-Anbieter. Leer heißt: Vorgabe der jeweiligen CLI. Ohne Angabe nimmt Claude `opus`.
-- `providerOrder` und `models` werden bei jedem Poll-Durchlauf neu aus `config.json` geladen (Hot-Reload ohne Neustart).
+- `efforts.<anbieter>`: optionaler Effort je Anbieter, analog zu `models`. Erlaubt sind `low`, `medium`, `high`, `xhigh`, `max`. Nur Claude unterstützt ihn: Der Claude-Befehl bekommt dann `--effort <stufe>` (für Issue-Läufe und den Verbesserungs-Lauf). Ohne Eintrag gilt die Vorgabe der Claude CLI. Ungültige Werte gibt der Runner nicht weiter und schreibt einmal `config:warning` ins Protokoll; `efforts.gemini` und `efforts.codex` werden ignoriert und ebenfalls einmal geloggt.
+- `providerOrder`, `models` und `efforts` werden bei jedem Poll-Durchlauf neu aus `config.json` geladen (Hot-Reload ohne Neustart).
 - **Automatisches Fallback:** Scheitert ein Lauf ohne explizites `agent:<name>`-Label an einem Quota-, Credit-, Rate-Limit- oder Auth-/Client-Fehler (z. B. `out of credits`, `Quota exceeded`, `free_tier_requests`, `limit: 0`, `Status: 429`, `RESOURCE_EXHAUSTED`, `insufficient_quota`, `credit balance`, `rate limit`, `usage limit`, `client is no longer supported`), startet der Runner die Phase sofort mit dem nächsten angemeldeten und noch nicht versuchten Anbieter aus `providerOrder` neu. Nicht angemeldete Anbieter werden übersprungen.
 - Jeder Fallback wird als strukturiertes Ereignis `job:fallback` (`repo`, `issue`, `phase`, `from`, `to`, `reason`) geloggt; während des Fallbacks werden keine überflüssigen Zwischen-Fehlerkommentare im Issue gepostet.
 - Sind alle verfügbaren Anbieter in `providerOrder` erschöpft, wird das Issue wie gewohnt auf `failed` gesetzt und listet alle versuchten Anbieter im Fehlerkommentar.

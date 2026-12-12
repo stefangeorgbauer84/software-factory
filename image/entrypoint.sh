@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Startet einen Factory-Job: Repo holen, Branch auschecken, Claude Code mit Playbook laufen lassen.
-# Erwartet: REPO, ISSUE, BRANCH, MODEL, WORKFLOW, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY)
+# Erwartet: REPO, ISSUE, BRANCH, MODEL, (optional EFFORT), WORKFLOW, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY)
 # und /work/prompt.md (vom Runner geschrieben).
 set -euo pipefail
 
@@ -80,7 +80,7 @@ export FACTORY_DEFAULT_BRANCH="$DEFAULT_BRANCH"
 # Ab hier gehören Fehlerausgaben dem Agenten (run-agent.mjs schreibt agent.err)
 exec 2>&3
 stage agent
-log "Starte ${AGENT_PROVIDER:-claude} ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH"
+log "Starte ${AGENT_PROVIDER:-claude} ($MODEL${EFFORT:+, Effort: $EFFORT}, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH"
 set +e
 node "$FACTORY_DIR/run-agent.mjs" "$FACTORY_DIR/playbook.md" "$WORK/prompt.md"
 CODE=$?

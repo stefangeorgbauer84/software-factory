@@ -15,6 +15,9 @@
     "claude": "opus",
     "codex": ""
   },
+  "efforts": {
+    "claude": "medium"
+  },
   "workflow": "starter-kit",
   "pollSeconds": 60,
   "jobTimeoutMinutes": 90,
