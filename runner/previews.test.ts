@@ -111,6 +111,7 @@ const events = (name: string, issue?: number) => logs.filter((l) => l.event === 
 beforeEach(() => {
   world.containers.clear(); world.prs.clear(); world.failRm.clear();
   world.issueComments.length = 0; world.prComments.length = 0; logs.length = 0;
+  main.resetPreviewState();
 });
 
 // ---------- AK-1: abgestürzte oder gestoppte Vorschau ----------
@@ -131,6 +132,19 @@ test("AK-1: abgestürzte Vorschau ohne Konkurrenz startet auf dem freien Platz n
   await syncPreviews(cfg(1), REPO, [reviewIssue(1)] as any);
   assert.equal(previewOf(1)?.running, true);
   assert.equal(previewOf(1)?.labels["sf.slot"], "1");
+});
+
+test("Lässt sich eine abgestürzte Vorschau nicht entfernen, wird ihr Platz nicht doppelt vergeben", async () => {
+  runningPreview(1, 1, { running: false });
+  world.failRm.add("sf-preview-acme-app-1");
+  openPr(1); openPr(2);
+  await syncPreviews(cfg(1), REPO, [reviewIssue(1), reviewIssue(2)] as any);
+  assert.equal(previewOf(2), undefined);
+  assert.equal(events("preview:error", 1).length, 1);
+  // Im nächsten Durchlauf klappt das Entfernen, dann ist der Platz frei
+  world.failRm.clear();
+  await syncPreviews(cfg(1), REPO, [reviewIssue(1), reviewIssue(2)] as any);
+  assert.equal(previewOf(2)?.labels["sf.slot"], "1");
 });
 
 // ---------- AK-2: geschlossener oder gemergter PR ----------

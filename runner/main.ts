@@ -186,6 +186,9 @@ async function comment(repo: string, n: number, stage: string, text: string) {
 const loginOf = (c: Comment) => c.author?.login ?? "";
 /** Kommentar der Factory selbst: Marker zählen nur, wenn sie vom Login der Factory stammen. */
 export const isFactoryComment = (c: Comment) => !!FACTORY_LOGIN && loginOf(c) === FACTORY_LOGIN && c.body.includes(MARK);
+/** Reiner Hinweis der Factory (z. B. "Vorschau wartet"): steuert nichts, ändert weder Status noch Antwort-Erkennung. */
+export const isNoticeComment = (c: Comment, kind?: string) =>
+  isFactoryComment(c) && c.body.trimStart().startsWith(`${MARK}notice:${kind ?? ""}`);
 /** Darf diese Person der Factory antworten oder Änderungen wünschen? */
 export const isTrusted = (cfg: Config, login: string) =>
   !!login && (login === FACTORY_LOGIN || (cfg.allowedUsers ?? []).some((u) => u.toLowerCase() === login.toLowerCase()));
@@ -206,7 +209,7 @@ export function neutralizeMarkers(text: string): string {
 /** Letzter Kommentar der Factory: Status und Phase aus dem Marker. */
 export function lastFactoryMarker(issue: Issue): { status: string; phase?: Phase } | null {
   for (let i = issue.comments.length - 1; i >= 0; i--) {
-    if (!isFactoryComment(issue.comments[i])) continue;
+    if (!isFactoryComment(issue.comments[i]) || isNoticeComment(issue.comments[i])) continue;
     const m = leadingMarker(issue.comments[i].body)?.match(/^(\w+)(?::(\w+))?$/);
     if (m) return { status: m[1], phase: m[2] as Phase | undefined };
   }
@@ -227,7 +230,7 @@ export function reworksSinceApproval(issue: Issue): number {
 /** Kommentare berechtigter Menschen nach dem letzten Kommentar der Factory. */
 export function humanCommentsSinceFactory(cfg: Config, issue: Issue): Comment[] {
   let last = -1;
-  issue.comments.forEach((c, i) => { if (isFactoryComment(c)) last = i; });
+  issue.comments.forEach((c, i) => { if (isFactoryComment(c) && !isNoticeComment(c)) last = i; });
   return issue.comments.slice(last + 1).filter((c) => !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)));
 }
 
@@ -682,10 +685,17 @@ const INTERNAL_PORT = (slot: number) => 5000 + slot; // nur lokal, dahinter läu
 let caddyHash: string | null = null;
 let caddyFresh = false; // Caddy einmal pro Runner-Start neu aufsetzen (Konfiguration kann sich geändert haben)
 const previewNoticePosted = new Set<string>();
+/** Abgestürzte Stände (Repo#Issue@SHA): stellen sich hinten an, damit wartende PRs zuerst einen Platz bekommen. */
+const crashedPreviews = new Set<string>();
+/** Wartende Issues pro Repo aus dem letzten Durchlauf. Nur Änderungen werden geloggt. */
+const previewWaiting = new Map<string, number[]>();
+const NOTICE_PREVIEW_SLOT = "preview-slot";
+/** Nur für Tests: Merker im Speicher leeren (wie nach einem Runner-Neustart). */
+export function resetPreviewState() { previewNoticePosted.clear(); crashedPreviews.clear(); previewWaiting.clear(); }
 
-type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean };
+export type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean };
 
-async function listPreviews(): Promise<Preview[]> {
+export async function listPreviews(): Promise<Preview[]> {
   const names = (await docker(["ps", "-a", "--filter", "label=sf.preview=1", "--format", "{{.Names}}"])).split("\n").filter(Boolean);
   const result: Preview[] = [];
   for (const name of names) {
@@ -726,73 +736,189 @@ async function writeCaddy(cfg: Config, previews: Preview[]) {
 }
 
 const previewDir = (cfg: Config, name: string) => join(cfg.dataDir, "previews", name);
+const previewStatusFile = (cfg: Config) => join(cfg.dataDir, "previews.json");
+const crashKey = (repo: string, issue: number, sha: string) => `${repo}#${issue}@${sha}`;
+
+// Wann ist ein Vorschau-Platz belegt, wann frei? (Befund Issue #9)
+// - Belegt: Jeder Vorschau-Container (Label sf.preview=1, egal ob laufend oder beendet) hält den Platz aus seinem Label sf.slot.
+//   Eine Vorschau gibt es für jedes Issue im Status Review mit offenem PR, solange sie läuft.
+// - Frei: Der Runner entfernt in jedem Durchlauf Vorschauen ohne offenen PR (gemergt, geschlossen, Issue zu),
+//   mit altem Stand oder abgestürzt/gestoppt. Der Platz ist danach noch im selben Durchlauf neu vergebbar.
+// - Plätze gelten über alle Repos (preview.max insgesamt). Ein offener PR im Review hält seinen Platz also,
+//   bis er gemergt oder geschlossen wird. Mehr offene PRs als Plätze heißt: Die übrigen warten.
+
+export type WantedPreview = { url: string; number: number; sha: string };
+
+/** Muss diese Vorschau weg? Grund oder null, wenn sie bleiben darf. */
+export function previewStopReason(p: Preview, wanted: WantedPreview | undefined): string | null {
+  if (!wanted) return "kein offener PR";
+  if (wanted.sha !== p.sha) return "neuer Stand";
+  if (!p.running) return "abgestürzt";
+  return null;
+}
+
+/**
+ * Vergibt freie Plätze an PRs ohne Vorschau. `all` sind alle noch vorhandenen Vorschauen (alle Repos), jede hält ihren Platz.
+ * Zuletzt abgestürzte Stände kommen erst nach allen anderen dran.
+ */
+export function assignPreviewSlots(all: Preview[], repo: string, wanted: Map<number, WantedPreview>, max: number, crashed: Set<string> = new Set()) {
+  const used = new Set(all.map((p) => p.slot));
+  const free = Array.from({ length: max }, (_, i) => i + 1).filter((s) => !used.has(s));
+  const has = new Set(all.filter((p) => p.repo === repo).map((p) => p.issue));
+  const isCrashed = ([n, pr]: [number, WantedPreview]) => crashed.has(crashKey(repo, n, pr.sha)) ? 1 : 0;
+  const queue = [...wanted].filter(([n]) => !has.has(n)).sort((a, b) => isCrashed(a) - isCrashed(b) || a[0] - b[0]);
+  const start: { issue: number; pr: WantedPreview; slot: number }[] = [];
+  const waiting: number[] = [];
+  for (const [issue, pr] of queue) {
+    const slot = free.shift();
+    if (slot) start.push({ issue, pr, slot }); else waiting.push(issue);
+  }
+  return { start, waiting: waiting.sort((a, b) => a - b) };
+}
+
+/** Text für `factory-status`: Belegung (belegt/gesamt), welche Issues einen Platz halten, welche warten. */
+export function formatPreviewStatus(s: { max: number; previews: Preview[]; waiting: Record<string, number[]>; updatedAt?: string }): string {
+  const lines = [`Vorschau-Plätze: ${s.previews.length}/${s.max} belegt`];
+  for (const p of [...s.previews].sort((a, b) => a.slot - b.slot)) {
+    lines.push(`  Platz ${p.slot}: ${p.repo} #${p.issue}${p.running ? "" : " (abgestürzt/gestoppt, wird beim nächsten Durchlauf frei)"}`);
+  }
+  const waiting = Object.entries(s.waiting).filter(([, ns]) => ns.length > 0);
+  if (waiting.length === 0) lines.push("Wartend: keine");
+  else {
+    lines.push("Wartend:");
+    for (const [repo, ns] of waiting) lines.push(`  ${repo} ${ns.map((n) => `#${n}`).join(", ")}`);
+  }
+  if (s.updatedAt) lines.push(`(Wartende Stand ${s.updatedAt})`);
+  return lines.join("\n");
+}
+
+/** Wartende Issues aus dem letzten Durchlauf des Runners (für factory-status). */
+export function readPreviewWaiting(cfg: Config): { waiting: Record<string, number[]>; updatedAt?: string } {
+  try { return JSON.parse(readFileSync(previewStatusFile(cfg), "utf8")); } catch { return { waiting: {} }; }
+}
+
+function writePreviewWaiting(cfg: Config) {
+  const waiting = Object.fromEntries([...previewWaiting].filter(([r, ns]) => cfg.repos.includes(r) && ns.length > 0));
+  try {
+    mkdirSync(cfg.dataDir, { recursive: true });
+    writeFileSync(previewStatusFile(cfg), JSON.stringify({ updatedAt: new Date().toISOString(), waiting }));
+  } catch (e) { log("preview:error", { error: `Status-Datei: ${String(e)}` }); }
+}
+
+async function removePreview(cfg: Config, p: Preview, reason: string): Promise<boolean> {
+  try { await docker(["rm", "-f", p.name]); }
+  catch (e) { log("preview:error", { repo: p.repo, issue: p.issue, error: `Entfernen fehlgeschlagen: ${String(e)}` }); return false; }
+  rmSync(previewDir(cfg, p.name), { recursive: true, force: true });
+  log("preview:stopped", { repo: p.repo, issue: p.issue, reason });
+  return true;
+}
+
+/** Vorschauen von Repos, die nicht mehr in der Config stehen, geben ihren Platz frei. */
+async function removeOrphanPreviews(cfg: Config) {
+  if (!cfg.preview) return;
+  let changed = false;
+  for (const p of (await listPreviews()).filter((p) => !cfg.repos.includes(p.repo))) {
+    changed = (await removePreview(cfg, p, "Repo nicht mehr konfiguriert")) || changed;
+  }
+  for (const r of [...previewWaiting.keys()]) if (!cfg.repos.includes(r)) previewWaiting.delete(r);
+  if (changed) await writeCaddy(cfg, await listPreviews());
+}
+
+/** Kein Platz frei: einmal loggen, wenn ein Issue neu zu warten beginnt, und einmalig im Issue Bescheid geben. */
+async function reportPreviewWaiting(cfg: Config, repo: string, issues: Issue[], waiting: number[], all: Preview[]) {
+  const max = cfg.preview?.max ?? 1;
+  const before = new Set(previewWaiting.get(repo) ?? []);
+  previewWaiting.set(repo, waiting);
+  const holders = [...all].sort((a, b) => a.slot - b.slot).map((p) => `${p.repo}#${p.issue}`);
+  for (const n of waiting) {
+    if (!before.has(n)) log("preview:no-slot", { repo, issue: n, used: `${all.length}/${max}`, holders });
+    const key = `slot:${repo}#${n}`;
+    const issue = issues.find((i) => i.number === n);
+    if (!issue || previewNoticePosted.has(key)) continue;
+    if (!issue.comments.some((c) => isNoticeComment(c, NOTICE_PREVIEW_SLOT))) {
+      const list = holders.map((h) => `\`${h.replace(`${repo}#`, "#")}\``).join(", ");
+      await comment(repo, n, `notice:${NOTICE_PREVIEW_SLOT}`,
+        `### ⏳ Vorschau wartet auf einen freien Platz\n\nAlle Vorschau-Plätze sind belegt (${all.length}/${max}${list ? `: ${list}` : ""}). ` +
+        `Die Vorschau zu diesem PR startet automatisch, sobald ein Platz frei wird, z. B. wenn ein anderer Factory-PR gemergt oder geschlossen ist.\n\n` +
+        `_Belegung auf dem Server: \`factory-status\`. Dieser Hinweis erscheint nur einmal._`);
+    }
+    previewNoticePosted.add(key);
+  }
+}
 
 /** Startet/aktualisiert Vorschauen für offene Factory-PRs und räumt alte weg. */
 async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   if (!cfg.preview) return;
   const max = cfg.preview.max ?? 1;
-  let previews = (await listPreviews()).filter((p) => p.repo === repo);
-  const wanted = new Map<number, { url: string; number: number; sha: string }>();
+  const wanted = new Map<number, WantedPreview>();
   for (const issue of issues.filter((i) => stageOf(i) === "review")) {
     const pr = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "open", "--json", "number,url,headRefOid"]))[0];
     if (pr) wanted.set(issue.number, { url: pr.url, number: pr.number, sha: pr.headRefOid });
   }
 
   let changed = !caddyFresh;
-  // Weg mit Vorschauen ohne offenen PR, mit altem Stand oder abgestürzt
-  for (const p of previews) {
-    const w = wanted.get(p.issue);
-    if (!w || w.sha !== p.sha || !p.running) {
-      await docker(["rm", "-f", p.name]).catch(() => {});
-      rmSync(previewDir(cfg, p.name), { recursive: true, force: true });
-      log("preview:stopped", { repo, issue: p.issue, reason: !w ? "kein offener PR" : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
-      changed = true;
-    }
+  // Weg mit Vorschauen ohne offenen PR, mit altem Stand oder abgestürzt. Der Platz ist sofort wieder frei.
+  for (const p of (await listPreviews()).filter((p) => p.repo === repo)) {
+    const reason = previewStopReason(p, wanted.get(p.issue));
+    if (!reason) continue;
+    if (reason === "abgestürzt") crashedPreviews.add(crashKey(repo, p.issue, p.sha));
+    changed = (await removePreview(cfg, p, reason)) || changed;
   }
+  // Absturz-Merker nur für Stände, die noch eine Vorschau wollen
+  for (const k of [...crashedPreviews]) {
+    if (k.startsWith(`${repo}#`) && ![...wanted].some(([n, pr]) => k === crashKey(repo, n, pr.sha))) crashedPreviews.delete(k);
+  }
+
   const all = await listPreviews();
-  previews = all.filter((p) => p.repo === repo);
-  const usedSlots = new Set(all.map((p) => p.slot));
-
-  for (const [issueNr, pr] of wanted) {
-    if (previews.some((p) => p.issue === issueNr)) continue;
-    const slot = Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
-    if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); continue; }
-    usedSlots.add(slot);
-    const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr}`;
-    const image = await imageFor(cfg, repo);
-
-    // 1. Quellcode in einem kurzen Container mit GitHub-Zugang holen …
-    const src = previewDir(cfg, name);
-    rmSync(src, { recursive: true, force: true });
-    mkdirSync(src, { recursive: true });
-    chownSync(src, CONTAINER_UID, CONTAINER_GID);
-    const ghToken = (await gh(["auth", "token"])).trim();
-    await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
-      "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
-      `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
-
-    // 2. … und die App ohne jegliche Zugangsdaten starten
-    await docker(["run", "-d", "--name", name,
-      "--label", "sf.preview=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issueNr}`,
-      "--label", `sf.sha=${pr.sha}`, "--label", `sf.slot=${slot}`,
-      "-p", `127.0.0.1:${INTERNAL_PORT(slot)}:3000`,
-      "--memory", cfg.preview.memory ?? "1500m", "--pids-limit", "2048",
-      "-v", `${src}/app:/app`, "--entrypoint", "/factory/preview.sh", image]);
-    changed = true;
-    const link = previewLink(cfg, slot);
-    log("preview:started", { repo, issue: issueNr, pr: pr.number, url: link });
-
-    const key = `${repo}#${pr.number}`;
-    if (!previewNoticePosted.has(key)) {
-      const comments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
-      if (!comments.some((c) => isFactoryComment(c) && leadingMarker(c.body) === "preview")) {
-        await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"],
-          `${MARK}preview -->\n### 🔍 Vorschau zum Durchklicken\n\n${link}\n\nLogin: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Die Vorschau braucht nach jedem neuen Stand 1–2 Minuten zum Starten. Nach Merge oder Schließen des PRs wird sie entfernt._`);
-      }
-      previewNoticePosted.add(key);
+  const { start, waiting } = assignPreviewSlots(all, repo, wanted, max, crashedPreviews);
+  for (const { issue: issueNr, pr, slot } of start) {
+    try {
+      await startPreview(cfg, repo, issueNr, pr, slot);
+      changed = true;
+    } catch (e) {
+      log("preview:error", { repo, issue: issueNr, error: String(e) });
     }
   }
+  const occupied = start.length ? await listPreviews() : all;
+  await reportPreviewWaiting(cfg, repo, issues, waiting, occupied).catch((e) => log("preview:error", { repo, error: String(e) }));
+  writePreviewWaiting(cfg);
   if (changed) await writeCaddy(cfg, await listPreviews());
+}
+
+async function startPreview(cfg: Config, repo: string, issueNr: number, pr: WantedPreview, slot: number) {
+  if (!cfg.preview) return;
+  const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr}`;
+  const image = await imageFor(cfg, repo);
+
+  // 1. Quellcode in einem kurzen Container mit GitHub-Zugang holen …
+  const src = previewDir(cfg, name);
+  rmSync(src, { recursive: true, force: true });
+  mkdirSync(src, { recursive: true });
+  chownSync(src, CONTAINER_UID, CONTAINER_GID);
+  const ghToken = (await gh(["auth", "token"])).trim();
+  await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
+    "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
+    `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
+
+  // 2. … und die App ohne jegliche Zugangsdaten starten
+  await docker(["run", "-d", "--name", name,
+    "--label", "sf.preview=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issueNr}`,
+    "--label", `sf.sha=${pr.sha}`, "--label", `sf.slot=${slot}`,
+    "-p", `127.0.0.1:${INTERNAL_PORT(slot)}:3000`,
+    "--memory", cfg.preview.memory ?? "1500m", "--pids-limit", "2048",
+    "-v", `${src}/app:/app`, "--entrypoint", "/factory/preview.sh", image]);
+  const link = previewLink(cfg, slot);
+  log("preview:started", { repo, issue: issueNr, pr: pr.number, url: link, slot });
+
+  const key = `${repo}#${pr.number}`;
+  if (!previewNoticePosted.has(key)) {
+    const comments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
+    if (!comments.some((c) => isFactoryComment(c) && leadingMarker(c.body) === "preview")) {
+      await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"],
+        `${MARK}preview -->\n### 🔍 Vorschau zum Durchklicken\n\n${link}\n\nLogin: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Die Vorschau braucht nach jedem neuen Stand 1–2 Minuten zum Starten. Nach Merge oder Schließen des PRs wird sie entfernt._`);
+    }
+    previewNoticePosted.add(key);
+  }
 }
 
 // ---------- Verbesserungs-Lauf ----------
@@ -866,6 +992,15 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
   issues.sort((a, b) => a.number - b.number); // älteste zuerst
   const openNumbers = new Set(issues.map((i) => i.number));
+  try {
+    await tickIssues(cfg, repo, issues, openNumbers, containers, slots);
+  } finally {
+    // Vorschau-Plätze auch dann aufräumen, wenn bei den Issues etwas schiefging (sonst blieben Plätze belegt)
+    await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
+  }
+}
+
+async function tickIssues(cfg: Config, repo: string, issues: Issue[], openNumbers: Set<number>, containers: Container[], slots: { free: number }) {
 
   // Label entfernt oder Issue geschlossen → laufenden Job stoppen und als beendet erfassen
   for (const c of containers.filter((c) => c.repo === repo && !openNumbers.has(c.issue))) {
@@ -941,8 +1076,6 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     const started = await launchForPhase(cfg, repo, issue, phase, mode, prUrl);
     if (started) slots.free--;
   }
-
-  await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
 }
 
 async function tick(cfg: Config) {
@@ -967,6 +1100,7 @@ async function tick(cfg: Config) {
   const improving = await improveRunning(cfg);
   const slots = { free: cfg.maxParallel - containers.length - (improving ? 1 : 0) };
 
+  await removeOrphanPreviews(cfg).catch((e) => log("preview:error", { error: String(e) }));
   // Ein fehlerhaftes Repo darf die anderen nicht blockieren
   for (const repo of cfg.repos) {
     try { await tickRepo(cfg, repo, containers, slots); }
@@ -1015,6 +1149,6 @@ async function main() {
   }
 }
 
-export { finish, launch, syncPreviews, tick }; // für Tests
+export { finish, launch, removeOrphanPreviews, syncPreviews, tick }; // für Tests
 
 if ((import.meta as any).main) main();
