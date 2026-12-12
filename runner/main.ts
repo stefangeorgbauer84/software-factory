@@ -676,7 +676,7 @@ async function finish(cfg: Config, c: Container, reason?: string, env: NodeJS.Pr
 
 // ---------- Vorschau pro Pull Request (optional) ----------
 
-const CADDYFILE = "/etc/software-factory/Caddyfile";
+const CADDYFILE = process.env.FACTORY_CADDYFILE ?? "/etc/software-factory/Caddyfile";
 const PREVIEW_PORT = (slot: number) => 4000 + slot; // von außen erreichbar (mit Passwort)
 const INTERNAL_PORT = (slot: number) => 5000 + slot; // nur lokal, dahinter läuft die App
 let caddyHash: string | null = null;
@@ -1015,6 +1015,6 @@ async function main() {
   }
 }
 
-export { finish, launch, tick }; // für Tests
+export { finish, launch, syncPreviews, tick }; // für Tests
 
 if ((import.meta as any).main) main();
