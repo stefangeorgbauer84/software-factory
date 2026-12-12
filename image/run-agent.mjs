@@ -21,7 +21,8 @@ writeFileSync(join(work, "agent.raw.jsonl"), "", { mode: 0o600 });
 writeFileSync(join(work, "agent.err"), "", { mode: 0o600 });
 try {
   const command = agentCommand(provider, { prompt: readFileSync(promptPath, "utf8"),
-    playbook: readFileSync(playbookPath, "utf8"), playbookPath, workflowDir, model: process.env.MODEL });
+    playbook: readFileSync(playbookPath, "utf8"), playbookPath, workflowDir, model: process.env.MODEL, effort: process.env.EFFORT },
+    (message) => appendFileSync(join(work, "agent.err"), `[factory] ${message}\n`));
   // Gemini-Login: nur die Anmeldedatei in ein frisches ~/.gemini kopieren, nichts aus dem geteilten Verzeichnis übernehmen.
   const geminiCreds = "/factory/gemini-auth/oauth_creds.json";
   if (provider === "gemini" && !process.env.GEMINI_API_KEY && existsSync(geminiCreds)) {

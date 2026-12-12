@@ -13,11 +13,18 @@ export function redact(text) {
     .replace(/(\\?["']?(?:access_token|refresh_token|id_token|client_secret)\\?["']?\s*[:=]\s*\\?["']?)[^\s"'\\,}]+/gi, "$1[entfernt]");
 }
 
-export function agentCommand(provider, { prompt, playbook, playbookPath, workflowDir, model }) {
+/** Erlaubte Stufen für `claude --effort`. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+export function agentCommand(provider, { prompt, playbook, playbookPath, workflowDir, model, effort }, warn = console.error) {
   if (provider === "claude") {
+    // Der Runner gibt nur gültige Werte weiter; hier zusätzlich defensiv prüfen.
+    const validEffort = effort && EFFORTS.includes(effort) ? effort : "";
+    if (effort && !validEffort) warn(`Ungültiger Effort ${JSON.stringify(effort)} wird ignoriert (erlaubt: ${EFFORTS.join(", ")})`);
     return { executable: "claude", args: ["-p", prompt,
       "--append-system-prompt-file", playbookPath, "--add-dir", workflowDir,
       ...(model ? ["--model", model] : []),
+      ...(validEffort ? ["--effort", validEffort] : []),
       "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"], input: null };
   }
   if (provider === "gemini") {

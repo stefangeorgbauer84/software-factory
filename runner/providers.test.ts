@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   agentAuthArgs, availableProviders, explicitProviderFor, isQuotaOrCreditError,
-  modelFor, nextAvailableProvider, providerFor, providerOf, providerOrderOf, quotaErrorReason,
+  effortFor, effortWarnings, modelFor, nextAvailableProvider, providerFor, providerOf, providerOrderOf, quotaErrorReason,
 } from "./providers.ts";
 
 test("Providerwahl ist rückwärtskompatibel und lehnt unbekannte Anbieter ab", () => {
@@ -66,6 +66,29 @@ test("Modell je Anbieter: models schlägt model, model gilt nur für den Standar
   assert.equal(modelFor({ provider: "codex", model: "gpt-x" }, "codex"), "gpt-x");
   assert.equal(modelFor({ provider: "codex", model: "gpt-x" }, "gemini"), "");
   assert.equal(modelFor({ provider: "codex", models: { gemini: "gemini-pro" } }, "gemini"), "gemini-pro");
+});
+
+test("Effort je Anbieter: nur gültige Werte und nur für Claude", () => {
+  assert.equal(effortFor({}, "claude"), "");
+  assert.equal(effortFor({ efforts: { claude: "medium" } }, "claude"), "medium");
+  for (const level of ["low", "medium", "high", "xhigh", "max"]) assert.equal(effortFor({ efforts: { claude: level } }, "claude"), level);
+  assert.equal(effortFor({ efforts: { claude: "ultra" } }, "claude"), "");
+  assert.equal(effortFor({ efforts: { claude: "Medium" } }, "claude"), "");
+  assert.equal(effortFor({ efforts: { gemini: "medium", codex: "high" } }, "gemini"), "");
+  assert.equal(effortFor({ efforts: { gemini: "medium", codex: "high" } }, "codex"), "");
+  assert.equal(effortFor({ efforts: { claude: 3 as any } }, "claude"), "");
+});
+
+test("effortWarnings meldet ungültige Werte und nicht unterstützte Anbieter", () => {
+  assert.deepEqual(effortWarnings({}), []);
+  assert.deepEqual(effortWarnings({ efforts: { claude: "medium" } }), []);
+  const warnings = effortWarnings({ efforts: { claude: "ultra", gemini: "medium", codex: "high" } });
+  assert.equal(warnings.length, 3);
+  assert.match(warnings[0], /efforts\.claude: ungültiger Wert "ultra"/);
+  assert.match(warnings[1], /effort wird für gemini nicht unterstützt/);
+  assert.match(warnings[2], /effort wird für codex nicht unterstützt/);
+  assert.match(effortWarnings({ efforts: { foo: "low" } as any })[0], /unbekannter Anbieter/);
+  assert.match(effortWarnings({ efforts: "medium" as any })[0], /muss ein Objekt/);
 });
 
 test("availableProviders listet nur angemeldete Anbieter", () => {

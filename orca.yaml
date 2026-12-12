@@ -1,0 +1,16 @@
+scripts:
+  setup: ./scripts/orca-vm/setup.sh
+
+environmentRecipes:
+  - id: software-factory-docker
+    name: Lokaler Docker-Container (SSH)
+    create: ./scripts/orca-vm/docker-create.sh
+    suspend: ./scripts/orca-vm/docker-suspend.sh
+    resume: ./scripts/orca-vm/docker-resume.sh
+    destroy: ./scripts/orca-vm/docker-destroy.sh
+    timeoutSeconds:
+      create: 600
+      suspend: 120
+      resume: 180
+      destroy: 120
+    passEnv: [GH_TOKEN, GITHUB_TOKEN, 'DOCKER_*', SSH_AUTH_SOCK]

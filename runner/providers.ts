@@ -8,6 +8,7 @@ type ProviderConfig = {
   providerOrder?: readonly Provider[];
   model?: string;
   models?: Partial<Record<Provider, string>>;
+  efforts?: Partial<Record<Provider, string>>;
   codexAuthDir?: string;
   geminiAuthDir?: string;
 };
@@ -80,6 +81,35 @@ export function modelFor(cfg: ProviderConfig, provider: Provider): string {
   if (cfg.models?.[provider] !== undefined) return cfg.models[provider]!;
   if (provider === providerOf(cfg) && cfg.model !== undefined) return cfg.model;
   return provider === "claude" ? "opus" : "";
+}
+
+/** Erlaubte Effort-Stufen der Claude CLI (`--effort`). */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+/** Anbieter, deren CLI `--effort` kennt. */
+const EFFORT_PROVIDERS: readonly Provider[] = ["claude"];
+
+/** Effort je Anbieter aus `efforts.<provider>`. Leer, wenn nicht gesetzt, ungültig oder vom Anbieter nicht unterstützt. */
+export function effortFor(cfg: ProviderConfig, provider: Provider): string {
+  const value = cfg.efforts?.[provider];
+  if (!EFFORT_PROVIDERS.includes(provider) || typeof value !== "string") return "";
+  return (EFFORTS as readonly string[]).includes(value) ? value : "";
+}
+
+/** Hinweise zu `efforts`: ungültige Werte und Anbieter ohne Effort-Unterstützung. */
+export function effortWarnings(cfg: ProviderConfig): string[] {
+  const efforts = cfg.efforts;
+  if (efforts === undefined) return [];
+  if (typeof efforts !== "object" || efforts === null || Array.isArray(efforts)) return ["efforts muss ein Objekt sein und wird ignoriert"];
+  const warnings: string[] = [];
+  for (const [key, value] of Object.entries(efforts)) {
+    if (value === undefined || value === "") continue;
+    if (!isProvider(key)) warnings.push(`efforts.${key}: unbekannter Anbieter, wird ignoriert`);
+    else if (!EFFORT_PROVIDERS.includes(key)) warnings.push(`effort wird für ${key} nicht unterstützt, efforts.${key} wird ignoriert`);
+    else if (typeof value !== "string" || !(EFFORTS as readonly string[]).includes(value)) {
+      warnings.push(`efforts.${key}: ungültiger Wert ${JSON.stringify(value)} wird ignoriert (erlaubt: ${EFFORTS.join(", ")})`);
+    }
+  }
+  return warnings;
 }
 
 /** Auth-Verzeichnis prüfen: echtes Verzeichnis 700 mit nicht leerer Datei 600, keine Symlinks. */

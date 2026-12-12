@@ -24,6 +24,32 @@ test("Codex erhält Auftrag über stdin und Playbook als zusätzliche Entwickler
   assert.ok(claude.args.includes("--append-system-prompt-file"));
 });
 
+test("Claude bekommt --effort nur mit gültigem Wert, Gemini und Codex nie", () => {
+  const withEffort = agentCommand("claude", { ...options, model: "opus", effort: "medium" });
+  assert.equal(withEffort.args[withEffort.args.indexOf("--model") + 1], "opus");
+  assert.equal(withEffort.args[withEffort.args.indexOf("--effort") + 1], "medium");
+  for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+    assert.ok(agentCommand("claude", { ...options, effort: level }).args.includes(level));
+  }
+
+  assert.ok(!agentCommand("claude", { ...options, model: "opus" }).args.includes("--effort"));
+  assert.ok(!agentCommand("claude", { ...options, model: "opus", effort: "" }).args.includes("--effort"));
+
+  const warnings = [];
+  const invalid = agentCommand("claude", { ...options, model: "opus", effort: "ultra" }, (m) => warnings.push(m));
+  assert.ok(!invalid.args.includes("--effort"));
+  assert.ok(!invalid.args.includes("ultra"));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Ungültiger Effort "ultra"/);
+
+  for (const provider of ["gemini", "codex"]) {
+    const command = agentCommand(provider, { ...options, model: "x", effort: "medium" }, (m) => warnings.push(m));
+    assert.ok(!command.args.includes("--effort"));
+    assert.deepEqual(command, agentCommand(provider, { ...options, model: "x" }));
+  }
+  assert.equal(warnings.length, 1);
+});
+
 test("Fehlende oder fehlgeschlagene Codex-Turns zählen auch bei Exit 0 nicht als Erfolg", () => {
   assert.equal(resultCollector("codex").finish(0, 100).is_error, true);
   const collector = resultCollector("codex");
