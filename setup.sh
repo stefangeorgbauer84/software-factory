@@ -66,6 +66,9 @@ install -d -m 700 -o "$JOB_UID" -g "$JOB_UID" "$CONF_DIR/gemini"
 say "Befehl factory-stats einrichten"
 printf '#!/bin/sh\nexec /root/.bun/bin/bun %s/scripts/factory-stats.ts "$@"\n' "$FACTORY_DIR" > /usr/local/bin/factory-stats
 chmod +x /usr/local/bin/factory-stats
+say "Befehl factory-status einrichten"
+printf '#!/bin/sh\nexec /root/.bun/bin/bun %s/scripts/factory-status.ts "$@"\n' "$FACTORY_DIR" > /usr/local/bin/factory-status
+chmod +x /usr/local/bin/factory-status
 cat > /usr/local/bin/factory-improve <<'EOT'
 #!/bin/sh
 # Verbesserungs-Lauf anstoßen: Der Runner startet ihn beim nächsten Durchlauf (innerhalb einer Minute).

@@ -1,0 +1,12 @@
+{
+  "name": "software-factory",
+  "private": true,
+  "type": "module",
+  "description": "Runner und Job-Image der Software Factory. Keine Abhängigkeiten, nur Tests.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test runner/*.test.ts image/*.test.mjs"
+  }
+}
