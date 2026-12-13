@@ -7,6 +7,6 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "test": "node --test runner/*.test.ts image/*.test.mjs"
+    "test": "node --test runner/*.test.ts image/*.test.mjs scripts/*.test.ts"
   }
 }
