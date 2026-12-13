@@ -36,4 +36,4 @@ jobs:
       - name: Shell-Syntax
         run: for f in image/*.sh image/bin/*; do bash -n "$f" || exit 1; done
       - name: Regressionstests
-        run: node --test runner/*.test.ts image/*.test.mjs scripts/*.test.ts
+        run: npm test

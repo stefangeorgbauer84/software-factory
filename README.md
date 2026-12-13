@@ -81,6 +81,7 @@ Jeder Lauf wird mit Dauer, Schritten und Ergebnis in `/var/lib/software-factory/
 ```bash
 factory-stats            # alles
 factory-stats --tage 7   # letzte Woche
+factory-status           # Vorschau-Plätze: belegt/gesamt, welche Issues einen Platz halten, welche warten
 ```
 
 Weil jede Aufgabe denselben Ablauf durchläuft, siehst du so, ob eine Änderung am Playbook, an den Skills oder am Modell etwas bringt: Laufzeit pro Aufgabe, Anteil Rückfragen, wie oft die Abnahme beim ersten Mal besteht.
