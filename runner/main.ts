@@ -46,6 +46,8 @@ export type Config = {
   factoryRepo?: string;
   /** Verbesserungs-Lauf automatisch alle X Tage (zusätzlich zu `factory-improve`). Standard: aus */
   improve?: { everyDays?: number };
+  /** Optionaler lokaler Lesespiegel des Obsidian-Vaults (wird als /wissen:ro in Job-Container eingehängt) */
+  wissenDir?: string;
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
   preview?: { host: string; domain?: string; password: string; max?: number; memory?: string };
 };
@@ -380,6 +382,9 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     `- Workflow: ${cfg.workflow} (Beschreibung: /factory/workflows/${cfg.workflow}/workflow.md)`,
     `- Phase: ${phase === "check" ? "Prüfung" : phase === "build" ? "Bau" : "Abnahme"}`,
     `- Modus: ${modeText[mode]}`,
+    ...(cfg.wissenDir && existsSync(cfg.wissenDir)
+      ? [`- Wissen & Entscheidungen (nur lesen): /wissen (Übersicht: /wissen/07-Entscheidungen/00-Register.md, /wissen/02-Wissen/00-Index.md)`]
+      : []),
     ...(extra ? [`- ${extra}`] : []),
     ``, `## Issue: ${issue.title}`, ``, issue.body || "_(kein Text)_",
     ``, `## Verlauf`, ``, comments || "_(keine Kommentare)_",
@@ -533,7 +538,7 @@ async function launch(
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
     "-e", `MODEL=${model}`, "-e", `EFFORT=${effort}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", `AGENT_PROVIDER=${provider}`, "-e", `FACTORY_RUN_ID=${runId}`, "-e", "GH_TOKEN", ...authArgs,
-    "-v", `${dir}:/work`, ...scenarioMount,
+    "-v", `${dir}:/work`, ...scenarioMount, ...(cfg.wissenDir && existsSync(cfg.wissenDir) ? ["-v", `${cfg.wissenDir}:/wissen:ro`] : []),
     await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
   log("job:started", { repo, issue: issue.number, phase, mode, provider, model, effort, container: name, run: runId });
