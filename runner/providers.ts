@@ -3,8 +3,15 @@ import { isAbsolute, join } from "node:path";
 
 export const PROVIDERS = ["claude", "codex", "gemini"] as const;
 export type Provider = (typeof PROVIDERS)[number];
+export const PHASES = ["check", "build", "accept"] as const;
+export type Phase = (typeof PHASES)[number];
+export const EFFORTS = ["low", "medium", "high", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+export type PhaseModelOverride = string | Partial<Record<Provider, string>>;
 type ProviderConfig = {
   provider?: Provider; model?: string; models?: Partial<Record<Provider, string>>;
+  phaseModels?: Partial<Record<Phase, PhaseModelOverride>>;
+  phaseEfforts?: Partial<Record<Phase, Effort>>;
   codexAuthDir?: string; geminiAuthDir?: string;
 };
 const LABEL = "agent:";
@@ -33,11 +40,25 @@ export function providerFor(cfg: ProviderConfig, issue: { labels: { name: string
   return chosen.size ? [...chosen][0] : providerOf(cfg);
 }
 
-/** Modell je Anbieter: `models.<provider>`, sonst `model` für den Standard-Anbieter, sonst die CLI-Vorgabe. */
-export function modelFor(cfg: ProviderConfig, provider: Provider): string {
+/** Modell je Anbieter & optionaler Phase: `phaseModels[phase]` (String oder je Anbieter) schlägt `models.<provider>`,
+ * sonst `model` für den Standard-Anbieter, sonst die CLI-Vorgabe. */
+export function modelFor(cfg: ProviderConfig, provider: Provider, phase?: Phase): string {
+  const phaseOverride = phase ? cfg.phaseModels?.[phase] : undefined;
+  if (typeof phaseOverride === "string") return phaseOverride;
+  if (phaseOverride && typeof phaseOverride === "object" && phaseOverride[provider] !== undefined) {
+    return phaseOverride[provider]!;
+  }
   if (cfg.models?.[provider] !== undefined) return cfg.models[provider]!;
   if (provider === providerOf(cfg) && cfg.model !== undefined) return cfg.model;
   return provider === "claude" ? "opus" : "";
+}
+
+/** Optionales Effort-Level je Phase (`low`, `medium`, `high`, `max`). Leer = Vorgabe der CLI. */
+export function effortFor(cfg: ProviderConfig, phase?: Phase): Effort | "" {
+  const raw = phase ? cfg.phaseEfforts?.[phase] : undefined;
+  if (!raw) return "";
+  if (!EFFORTS.includes(raw)) throw new Error(`Unbekanntes Effort-Level: ${String(raw)}`);
+  return raw;
 }
 
 /** Auth-Verzeichnis prüfen: echtes Verzeichnis 700 mit nicht leerer Datei 600, keine Symlinks. */

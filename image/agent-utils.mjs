@@ -13,11 +13,13 @@ export function redact(text) {
     .replace(/(\\?["']?(?:access_token|refresh_token|id_token|client_secret)\\?["']?\s*[:=]\s*\\?["']?)[^\s"'\\,}]+/gi, "$1[entfernt]");
 }
 
-export function agentCommand(provider, { prompt, playbook, playbookPath, workflowDir, model }) {
+export function agentCommand(provider, { prompt, playbook, playbookPath, workflowDir, model, effort }) {
+  const cleanEffort = typeof effort === "string" ? effort.trim().toLowerCase() : "";
   if (provider === "claude") {
     return { executable: "claude", args: ["-p", prompt,
       "--append-system-prompt-file", playbookPath, "--add-dir", workflowDir,
       ...(model ? ["--model", model] : []),
+      ...(cleanEffort ? ["--effort", cleanEffort] : []),
       "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"], input: null };
   }
   if (provider === "gemini") {
@@ -29,10 +31,12 @@ export function agentCommand(provider, { prompt, playbook, playbookPath, workflo
       input: `# Factory-Regeln\n\n${playbook}\n\n# Auftrag\n\n${prompt}\n` };
   }
   if (provider !== "codex") throw new Error("Unbekannter Agent-Provider");
+  const codexEffort = cleanEffort === "max" ? "xhigh" : cleanEffort;
   return { executable: "codex", args: ["exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
     // Der äußere Docker-Container ist die Sandbox; keine Freigaben an einem unbeaufsichtigten TTY.
     "--dangerously-bypass-approvals-and-sandbox",
     "-c", `developer_instructions=${JSON.stringify(playbook)}`,
+    ...(codexEffort ? ["-c", `model_reasoning_effort=${JSON.stringify(codexEffort)}`] : []),
     "--add-dir", workflowDir, "--json", ...(model ? ["--model", model] : []), "-"], input: prompt };
 }
 

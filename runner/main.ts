@@ -8,7 +8,7 @@ import {
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
 import { join } from "node:path";
-import { agentAuthArgs, availableProviders, modelFor, providerFor, providerOf, type Provider } from "./providers.ts";
+import { agentAuthArgs, availableProviders, effortFor, modelFor, providerFor, providerOf, type Effort, type Phase, type PhaseModelOverride, type Provider } from "./providers.ts";
 import { redact as redactAgentText } from "../image/agent-utils.mjs";
 
 export type Config = {
@@ -20,6 +20,10 @@ export type Config = {
   provider?: Provider;
   /** Modell je Anbieter; `model` gilt nur für den Standard-Anbieter. Leer = Vorgabe der CLI. */
   models?: Partial<Record<Provider, string>>;
+  /** Optionales Modell-Override je Phase (`check`, `build`, `accept`), als String oder je Anbieter. */
+  phaseModels?: Partial<Record<Phase, PhaseModelOverride>>;
+  /** Optionales Effort-Level je Phase (`low`, `medium`, `high`, `max`). */
+  phaseEfforts?: Partial<Record<Phase, Effort>>;
   codexAuthDir?: string;
   geminiAuthDir?: string;
   model: string;
@@ -45,7 +49,6 @@ export type Config = {
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; provider?: Provider; model?: string };
-type Phase = "check" | "build" | "accept";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
@@ -372,7 +375,8 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
       `\`agent:\`-Label korrigieren oder Anmeldung einrichten, dann hier kommentieren, um es erneut zu versuchen.`);
     return false;
   }
-  const model = modelFor(cfg, provider);
+  const model = modelFor(cfg, provider, phase);
+  const effort = effortFor(cfg, phase);
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
@@ -401,12 +405,12 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "--label", `sf.provider=${provider}`, "--label", `sf.model=${model}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `MODEL=${model}`, "-e", `EFFORT=${effort}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", `AGENT_PROVIDER=${provider}`, "-e", "GH_TOKEN", ...authArgs,
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
-  log("job:started", { repo, issue: issue.number, phase, mode, provider, model, container: name });
+  log("job:started", { repo, issue: issue.number, phase, mode, provider, model, effort, container: name });
   return true;
 }
 

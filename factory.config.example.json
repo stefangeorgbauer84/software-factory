@@ -5,6 +5,11 @@
   "label": "factory",
   "maxParallel": 2,
   "model": "opus",
+  "phaseEfforts": {
+    "check": "medium",
+    "build": "high",
+    "accept": "medium"
+  },
   "workflow": "starter-kit",
   "pollSeconds": 60,
   "jobTimeoutMinutes": 90,

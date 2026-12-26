@@ -147,3 +147,12 @@ test("Redaktion erfasst Google-Refresh-Tokens, Client-Secrets und escapte JSON-F
   const text = redact(`1//0${"r".repeat(40)} GOCSPX-${"s".repeat(24)} {\\"refresh_token\\":\\"geheim1\\",\\"client_secret\\": \\"geheim2\\"}`);
   for (const secret of ["rrrrrrrrrr", "ssssssssss", "geheim1", "geheim2"]) assert.ok(!text.includes(secret), text);
 });
+
+test("Effort-Level wird für Claude und Codex korrekt übergeben und bei Gemini ignoriert", () => {
+  const claude = agentCommand("claude", { ...options, model: "opus", effort: "high" });
+  assert.equal(claude.args[claude.args.indexOf("--effort") + 1], "high");
+  const codex = agentCommand("codex", { ...options, effort: "max" });
+  assert.ok(codex.args.includes('model_reasoning_effort="xhigh"'));
+  const gemini = agentCommand("gemini", { ...options, effort: "medium" });
+  assert.ok(!gemini.args.includes("--effort"));
+});

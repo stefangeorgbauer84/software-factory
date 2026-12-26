@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentAuthArgs, availableProviders, modelFor, providerFor, providerOf } from "./providers.ts";
+import { agentAuthArgs, availableProviders, effortFor, modelFor, providerFor, providerOf } from "./providers.ts";
 
 test("Providerwahl ist rückwärtskompatibel und lehnt unbekannte Anbieter ab", () => {
   assert.equal(providerOf({}), "claude");
@@ -68,4 +68,22 @@ test("Modell je Anbieter: models schlägt model, model gilt nur für den Standar
 test("availableProviders listet nur angemeldete Anbieter", () => {
   const cfg = { codexAuthDir: "/fehlt", geminiAuthDir: "/fehlt" };
   assert.deepEqual(availableProviders(cfg, { CLAUDE_CODE_OAUTH_TOKEN: "x", GEMINI_API_KEY: "y" }), ["claude", "gemini"]);
+});
+
+test("phaseModels und phaseEfforts überschreiben Modell/Effort phasenabhängig und bleiben rückwärtskompatibel", () => {
+  const cfg = {
+    provider: "claude" as const,
+    model: "opus",
+    models: { codex: "gpt-5.4" },
+    phaseModels: { check: "sonnet", accept: { claude: "sonnet", codex: "gpt-5.4-mini" } },
+    phaseEfforts: { check: "medium" as const, build: "high" as const },
+  };
+  assert.equal(modelFor(cfg, "claude", "check"), "sonnet");
+  assert.equal(modelFor(cfg, "claude", "build"), "opus");
+  assert.equal(modelFor(cfg, "codex", "accept"), "gpt-5.4-mini");
+  assert.equal(modelFor(cfg, "gemini", "accept"), "");
+  assert.equal(effortFor(cfg, "check"), "medium");
+  assert.equal(effortFor(cfg, "build"), "high");
+  assert.equal(effortFor(cfg, "accept"), "");
+  assert.throws(() => effortFor({ phaseEfforts: { build: "turbo" as any } }, "build"), /Effort-Level/);
 });
