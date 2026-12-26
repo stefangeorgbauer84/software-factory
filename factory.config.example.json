@@ -4,7 +4,20 @@
   ],
   "label": "factory",
   "maxParallel": 2,
+  "providerOrder": [
+    "gemini",
+    "claude",
+    "codex"
+  ],
   "model": "opus",
+  "models": {
+    "gemini": "gemini-4-neon",
+    "claude": "opus",
+    "codex": ""
+  },
+  "efforts": {
+    "claude": "medium"
+  },
   "phaseEfforts": {
     "check": "medium",
     "build": "high",

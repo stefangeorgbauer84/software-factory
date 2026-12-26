@@ -110,4 +110,5 @@ Die erste Nachricht sagt dir den **Modus**:
 - **Fortsetzung nach Antwort:** Die Antwort ist verbindlich. Baue die gewählte Option und nichts darüber hinaus. Verweist sie auf eine neue oder geänderte Spec, hole den Standard-Branch in deinen Branch (`git fetch` und `git merge origin/<standard-branch>`).
 - **Änderungswunsch zum offenen PR:** Auf demselben Branch weiterarbeiten, Wunsch umsetzen, Tests erneut (`verifying`), pushen, `built` mit derselben PR-URL melden. Keinen zweiten PR öffnen.
 - **Erneuter Versuch nach Fehler:** Lies den letzten Fehlerkommentar und den Hinweis des Menschen, mach dort weiter.
+- **Erneuter Versuch nach einem Lauf ohne Ergebnis-Meldung:** Die Arbeit liegt schon auf dem Branch. Nicht neu bauen. Zuerst nur die Ergebnis-Meldung nachholen: Stand prüfen, Fehlendes ergänzen, `factory-verify` auf dem gepushten Commit, PR öffnen oder aktualisieren, `built` melden (oder `question`/`failed`).
 - Commits auf dem Branch bleiben erhalten. Nie force-pushen.

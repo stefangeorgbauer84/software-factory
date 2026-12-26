@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verbesserungs-Lauf: wertet die bisherigen Läufe aus und schlägt Änderungen am Playbook vor.
-# Erwartet: REPO (Factory-Repo), GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY), MODEL
+# Erwartet: REPO (Factory-Repo), GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY), MODEL, optional EFFORT
 # Daten unter /data (nur lesend), Arbeitsordner /work.
 set -euo pipefail
 : "${REPO:?}"

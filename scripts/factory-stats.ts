@@ -13,6 +13,8 @@ import { existsSync, readFileSync } from "node:fs";
 type Run = {
   t: string; repo: string; issue: number; phase: "check" | "build" | "accept"; mode?: string;
   status: string; seconds: number | null; turns: number | null; costUsd: number | null; model?: string;
+  /** Fehlergrund bei status "failed" (seit Issue #8). Ältere Einträge haben keinen. */
+  reason?: string;
 };
 
 const file = process.env.FACTORY_METRICS ?? "/var/lib/software-factory/metrics.jsonl";
@@ -45,6 +47,19 @@ for (const r of runs) tasks.set(`${r.repo}#${r.issue}`, [...(tasks.get(`${r.repo
 const finished = [...tasks.values()].filter((rs) => rs.some((r) => r.status === "review" || r.status === "unresolved"));
 const taskSeconds = finished.map((rs) => sum(rs.map((r) => r.seconds ?? 0)));
 
+// Fehlschläge nach Grund (Runner schreibt den Grund seit Issue #8; ältere Einträge landen unter „ohne erfassten Grund“)
+const failed = runs.filter((r) => r.status === "failed");
+const failedBy = (...reasons: string[]) => failed.filter((r) => r.reason !== undefined && reasons.includes(r.reason)).length;
+const KNOWN_REASONS = ["no-result", "timeout", "checks", "agent-error", "pre-agent"];
+const fehlgruende = {
+  ohneErgebnis: failedBy("no-result"),
+  zeitlimit: failedBy("timeout"),
+  checks: failedBy("checks"),
+  agentFehler: failedBy("agent-error"),
+  vorAgentstart: failedBy("pre-agent"),
+  ohneGrund: failed.filter((r) => r.reason === undefined || !KNOWN_REASONS.includes(r.reason)).length,
+};
+
 // Abnahme: beim ersten Versuch bestanden?
 const firstAccept = [...tasks.values()].map((rs) => rs.find((r) => r.phase === "accept")).filter(Boolean) as Run[];
 const firstPass = firstAccept.filter((r) => r.status === "review").length;
@@ -55,9 +70,10 @@ const summary = {
   laufzeitProAufgabeMedianSek: median(taskSeconds),
   laufzeitProAufgabeSchnittSek: avg(taskSeconds),
   pruefung: { laeufe: checks.length, freigegeben: checks.filter((r) => r.status === "approved").length, rueckfrage: checks.filter((r) => r.status === "question").length, abgelehnt: checks.filter((r) => r.status === "rejected").length },
-  entwicklung: { laeufe: builds.length, schnittSek: avg(builds.map((r) => r.seconds ?? 0)), schnittSchritte: avg(builds.map((r) => r.turns ?? 0)), aenderungswuensche: builds.filter((r) => r.mode === "change-request").length, rueckgabenAusAbnahme: builds.filter((r) => r.mode === "rework").length },
+  entwicklung: { laeufe: builds.length, schnittSek: avg(builds.map((r) => r.seconds ?? 0)), schnittSchritte: avg(builds.map((r) => r.turns ?? 0)), aenderungswuensche: builds.filter((r) => r.mode === "change-request").length, rueckgabenAusAbnahme: builds.filter((r) => r.mode === "rework").length, ergebnisNachgefordert: builds.filter((r) => r.mode === "report").length },
   abnahme: { laeufe: accepts.length, bestanden: accepts.filter((r) => r.status === "review").length, zurueckgegeben: accepts.filter((r) => r.status === "working").length, nichtBestandenMensch: accepts.filter((r) => r.status === "unresolved").length, beimErstenMalBestanden: firstPass, mitAbnahme: firstAccept.length },
-  fehlgeschlagen: runs.filter((r) => r.status === "failed").length,
+  fehlgeschlagen: failed.length,
+  fehlgruende,
   kostenGegenwertUsd: sum(runs.map((r) => r.costUsd ?? 0)),
 };
 
@@ -75,9 +91,16 @@ console.log(`  abgelehnt                  ${summary.pruefung.abgelehnt} (${pct(s
 console.log(`\nEntwicklung                  ${builds.length} Läufe · Schnitt ${min(summary.entwicklung.schnittSek)} · ${Math.round(summary.entwicklung.schnittSchritte)} Schritte`);
 console.log(`  davon Änderungswünsche     ${summary.entwicklung.aenderungswuensche}`);
 console.log(`  davon Rückgaben Abnahme    ${summary.entwicklung.rueckgabenAusAbnahme}`);
+console.log(`  davon Ergebnis nachgefordert ${summary.entwicklung.ergebnisNachgefordert}`);
 console.log(`\nAbnahme                      ${accepts.length} Läufe`);
 console.log(`  beim ersten Mal bestanden  ${firstPass} von ${firstAccept.length} (${pct(firstPass, firstAccept.length)})`);
 console.log(`  zurückgegeben              ${summary.abnahme.zurueckgegeben}`);
 console.log(`  nicht bestanden (du entsch.) ${summary.abnahme.nichtBestandenMensch}`);
 console.log(`\nFehlgeschlagen               ${summary.fehlgeschlagen}`);
+console.log(`  ohne Ergebnis              ${fehlgruende.ohneErgebnis}`);
+console.log(`  Zeitlimit                  ${fehlgruende.zeitlimit}`);
+console.log(`  Checks nicht grün          ${fehlgruende.checks}`);
+console.log(`  Agent-Fehler               ${fehlgruende.agentFehler}`);
+console.log(`  Abbruch vor Agentstart     ${fehlgruende.vorAgentstart}`);
+console.log(`  ohne erfassten Grund       ${fehlgruende.ohneGrund}`);
 console.log(`Kosten-Gegenwert (API-Preis) ${usd(summary.kostenGegenwertUsd)}  · läuft über dein Abo, zählt gegen dessen Limits\n`);

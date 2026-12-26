@@ -24,6 +24,32 @@ test("Codex erhält Auftrag über stdin und Playbook als zusätzliche Entwickler
   assert.ok(claude.args.includes("--append-system-prompt-file"));
 });
 
+test("Claude bekommt --effort nur mit gültigem Wert, Gemini und Codex nie", () => {
+  const withEffort = agentCommand("claude", { ...options, model: "opus", effort: "medium" });
+  assert.equal(withEffort.args[withEffort.args.indexOf("--model") + 1], "opus");
+  assert.equal(withEffort.args[withEffort.args.indexOf("--effort") + 1], "medium");
+  for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+    assert.ok(agentCommand("claude", { ...options, effort: level }).args.includes(level));
+  }
+
+  assert.ok(!agentCommand("claude", { ...options, model: "opus" }).args.includes("--effort"));
+  assert.ok(!agentCommand("claude", { ...options, model: "opus", effort: "" }).args.includes("--effort"));
+
+  const warnings = [];
+  const invalid = agentCommand("claude", { ...options, model: "opus", effort: "ultra" }, (m) => warnings.push(m));
+  assert.ok(!invalid.args.includes("--effort"));
+  assert.ok(!invalid.args.includes("ultra"));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Ungültiger Effort "ultra"/);
+
+  for (const provider of ["gemini", "codex"]) {
+    const command = agentCommand(provider, { ...options, model: "x", effort: "medium" }, (m) => warnings.push(m));
+    assert.ok(!command.args.includes("--effort"));
+    assert.deepEqual(command, agentCommand(provider, { ...options, model: "x" }));
+  }
+  assert.equal(warnings.length, 1);
+});
+
 test("Fehlende oder fehlgeschlagene Codex-Turns zählen auch bei Exit 0 nicht als Erfolg", () => {
   assert.equal(resultCollector("codex").finish(0, 100).is_error, true);
   const collector = resultCollector("codex");
@@ -48,14 +74,14 @@ test("Redaktion erfasst OpenAI-Schlüssel sowie JSON- und JWT-Anmeldedaten", () 
   assert.ok(!envResult.includes("geheim"));
 });
 
-function runFake(provider, source) {
+function runFake(provider, source, env = {}) {
   const work = mkdtempSync(join(tmpdir(), "sf-cli-"));
   writeFileSync(join(work, provider), `#!${process.execPath}\n${source}`, { mode: 0o700 });
   const playbook = join(work, "playbook.md");
   writeFileSync(playbook, options.playbook);
   writeFileSync(join(work, "prompt.md"), options.prompt);
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("./run-agent.mjs", import.meta.url)), playbook], {
-    cwd: work, encoding: "utf8", env: { PATH: work, HOME: work, FACTORY_WORK: work, AGENT_PROVIDER: provider, MODEL: "" },
+    cwd: work, encoding: "utf8", env: { PATH: work, HOME: work, FACTORY_WORK: work, AGENT_PROVIDER: provider, MODEL: "", ...env },
   });
   const result = JSON.parse(readFileSync(join(work, "agent.jsonl"), "utf8"));
   return { work, run, result };
@@ -151,8 +177,17 @@ test("Redaktion erfasst Google-Refresh-Tokens, Client-Secrets und escapte JSON-F
 test("Effort-Level wird für Claude und Codex korrekt übergeben und bei Gemini ignoriert", () => {
   const claude = agentCommand("claude", { ...options, model: "opus", effort: "high" });
   assert.equal(claude.args[claude.args.indexOf("--effort") + 1], "high");
-  const codex = agentCommand("codex", { ...options, effort: "max" });
+  const codex = agentCommand("codex", { ...options, phaseEffort: "max" });
   assert.ok(codex.args.includes('model_reasoning_effort="xhigh"'));
   const gemini = agentCommand("gemini", { ...options, effort: "medium" });
   assert.ok(!gemini.args.includes("--effort"));
+});
+
+test("Codex erhält den Phasen-Effort im echten Unterprozess", () => {
+  const r = runFake("codex", `
+    require('node:fs').writeFileSync('args.json', JSON.stringify(process.argv.slice(2)));
+    console.log(JSON.stringify({type:'turn.completed'}));
+  `, { EFFORT: "max", PHASE_EFFORT: "max" });
+  assert.equal(r.run.status, 0, r.run.stderr);
+  assert.ok(JSON.parse(readFileSync(join(r.work, "args.json"), "utf8")).includes('model_reasoning_effort="xhigh"'));
 });

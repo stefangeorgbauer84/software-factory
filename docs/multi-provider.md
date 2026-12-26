@@ -1,6 +1,6 @@
 # Drei Agenten: Claude, Codex, Gemini
 
-Der Runner kennt drei Anbieter. `provider` in `/etc/software-factory/config.json` ist der Standard; jedes Issue kann ihn mit einem Label überschreiben:
+Der Runner kennt drei Anbieter. `providerOrder` (oder rückwärtskompatibel `provider`) in `/etc/software-factory/config.json` legt den Standard und die automatische Fallback-Reihenfolge fest; jedes Issue kann den Anbieter mit einem Label festpinnen:
 
 | Label | Agent im Container |
 |---|---|
@@ -8,27 +8,42 @@ Der Runner kennt drei Anbieter. `provider` in `/etc/software-factory/config.json
 | `agent:codex` | Codex CLI |
 | `agent:gemini` | Gemini CLI (Google, gleiche Modellfamilie wie Antigravity) |
 
-Ohne Label gilt `provider`. Unbekannte `agent:`-Labels werden ignoriert. Mehrere verschiedene `agent:`-Labels setzen das Issue auf `failed` mit Hinweis. Das Label wird in jeder Phase neu gelesen: Wer es zwischen Prüfung und Bau ändert, lässt Bau und Abnahme bewusst mit dem neuen Agenten laufen.
+Ohne Label gilt `providerOrder` (bzw. `[provider]` oder `["claude"]`). Beim Start wählt der Runner den ersten in `providerOrder` konfigurierten Anbieter, dessen Anmeldung auf dem Server vorhanden ist. Unbekannte `agent:`-Labels werden ignoriert. Mehrere verschiedene `agent:`-Labels setzen das Issue auf `failed` mit Hinweis. Ein explizites `agent:<name>`-Label pinnt das Issue fest an diesen Anbieter und wechselt bei Quota-Fehlern **nicht** automatisch auf einen anderen Anbieter. Das Label wird in jeder Phase neu gelesen: Wer es zwischen Prüfung und Bau ändert, lässt Bau und Abnahme bewusst mit dem neuen Agenten laufen.
 
-`/to-factory` setzt das Label automatisch auf den übergebenden Agenten (Claude Code `agent:claude`, Codex `agent:codex`, Antigravity `agent:gemini`). Der Verbesserungs-Lauf nutzt immer den Standard-Anbieter.
+`/to-factory` setzt das Label automatisch auf den übergebenden Agenten (Claude Code `agent:claude`, Codex `agent:codex`, Antigravity `agent:gemini`). Der Verbesserungs-Lauf nutzt den ersten angemeldeten Anbieter aus `providerOrder`.
 
 Antigravity selbst ist eine IDE ohne Kommandozeilenmodus und läuft deshalb lokal (Specs schreiben, Board steuern). Auf dem Server übernimmt die Gemini CLI diese Rolle.
 
-## Konfiguration
+## Konfiguration & automatisches Fallback (`providerOrder`)
 
 ```json
 {
-  "provider": "codex",
-  "model": "",
-  "models": { "claude": "opus", "gemini": "" },
+  "providerOrder": ["gemini", "claude", "codex"],
+  "model": "opus",
+  "models": {
+    "gemini": "gemini-4-neon",
+    "claude": "opus",
+    "codex": ""
+  },
+  "efforts": {
+    "claude": "medium"
+  },
   "codexAuthDir": "/etc/software-factory/codex",
   "geminiAuthDir": "/etc/software-factory/gemini"
 }
 ```
 
-`model` gilt nur für den Standard-Anbieter, `models.<anbieter>` für alle. Leer heißt: Vorgabe der jeweiligen CLI. Ohne Angabe nimmt Claude `opus`.
+- `providerOrder`: optionale, nicht-leere Liste aus `claude`, `codex`, `gemini` ohne Duplikate. Das erste Element ist der Standard-Anbieter (`provider` wird bei gesetztem `providerOrder` davon abgelöst; ohne `providerOrder` gilt weiterhin `[provider ?? "claude"]`).
+- `models.<anbieter>`: Modell je Anbieter; `model` gilt nur für den Standard-Anbieter. Leer heißt: Vorgabe der jeweiligen CLI. Ohne Angabe nimmt Claude `opus`.
+- `efforts.<anbieter>`: optionaler Effort je Anbieter, analog zu `models`. Erlaubt sind `low`, `medium`, `high`, `xhigh`, `max`. Nur Claude unterstützt ihn: Der Claude-Befehl bekommt dann `--effort <stufe>` (für Issue-Läufe und den Verbesserungs-Lauf). Ohne Eintrag gilt die Vorgabe der Claude CLI. Ungültige Werte gibt der Runner nicht weiter und schreibt einmal `config:warning` ins Protokoll; `efforts.gemini` und `efforts.codex` werden ignoriert und ebenfalls einmal geloggt.
+- `phaseModels.<phase>` überschreibt das Modell für `check`, `build` oder `accept`, entweder als String für alle Anbieter oder als Zuordnung je Anbieter. Fehlt für den Anbieter ein Eintrag, gilt `models` bzw. `model`.
+- `phaseEfforts.<phase>` überschreibt den Anbieter-Effort für den Issue-Lauf. Claude erhält `--effort`, Codex den entsprechenden `model_reasoning_effort` (`max` wird zu `xhigh`), Gemini ignoriert den Wert. Ohne Phasenwert gilt `efforts.<anbieter>`. Der Verbesserungs-Lauf verwendet ausschließlich `efforts`.
+- `providerOrder`, `models` und `efforts` werden bei jedem Poll-Durchlauf neu aus `config.json` geladen (Hot-Reload ohne Neustart).
+- **Automatisches Fallback:** Scheitert ein Lauf ohne explizites `agent:<name>`-Label an einem Quota-, Credit-, Rate-Limit- oder Auth-/Client-Fehler (z. B. `out of credits`, `Quota exceeded`, `free_tier_requests`, `limit: 0`, `Status: 429`, `RESOURCE_EXHAUSTED`, `insufficient_quota`, `credit balance`, `rate limit`, `usage limit`, `client is no longer supported`), startet der Runner die Phase sofort mit dem nächsten angemeldeten und noch nicht versuchten Anbieter aus `providerOrder` neu. Nicht angemeldete Anbieter werden übersprungen.
+- Jeder Fallback wird als strukturiertes Ereignis `job:fallback` (`repo`, `issue`, `phase`, `from`, `to`, `reason`) geloggt; während des Fallbacks werden keine überflüssigen Zwischen-Fehlerkommentare im Issue gepostet.
+- Sind alle verfügbaren Anbieter in `providerOrder` erschöpft, wird das Issue wie gewohnt auf `failed` gesetzt und listet alle versuchten Anbieter im Fehlerkommentar.
 
-Beim Start schreibt der Runner `available` ins Protokoll, also welche Anbieter angemeldet sind. Fehlt die Anmeldung für einen per Label gewählten Anbieter, setzt die Factory das Issue auf `failed` und erklärt es im Kommentar. Nach Label-Korrektur oder Anmeldung genügt ein Kommentar für den neuen Versuch.
+Beim Start schreibt der Runner `providerOrder` und `available` ins Protokoll, also welche Anbieter angemeldet sind. Fehlt die Anmeldung für einen per Label gewählten Anbieter (oder für alle Anbieter in `providerOrder`), setzt die Factory das Issue auf `failed` und erklärt es im Kommentar. Nach Label-Korrektur oder Anmeldung genügt ein Kommentar für den neuen Versuch.
 
 ## Anmeldungen (Zugangsdaten nie im Chat oder in Issues teilen)
 

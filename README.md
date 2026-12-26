@@ -81,9 +81,12 @@ Jeder Lauf wird mit Dauer, Schritten und Ergebnis in `/var/lib/software-factory/
 ```bash
 factory-stats            # alles
 factory-stats --tage 7   # letzte Woche
+factory-status           # Vorschau-Plätze: belegt/gesamt, welche Issues einen Platz halten, welche warten
 ```
 
 Weil jede Aufgabe denselben Ablauf durchläuft, siehst du so, ob eine Änderung am Playbook, an den Skills oder am Modell etwas bringt: Laufzeit pro Aufgabe, Anteil Rückfragen, wie oft die Abnahme beim ersten Mal besteht.
+
+Fehlgeschlagene Läufe werden nach Grund aufgeschlüsselt (ohne Ergebnis, Zeitlimit, Checks nicht grün, Agent-Fehler, Abbruch vor Agentstart). Endet ein Bau-Lauf, ohne ein Ergebnis zu melden, pusht der Runner die vorhandenen Commits des Job-Branches (nicht committete Änderungen bleiben im Job-Ordner), kommentiert Diff-Statistik, `git status --short` und die letzten Agent-Ausgaben im Issue und fordert beim nächsten Versuch zuerst nur die Ergebnis-Meldung an.
 
 ## Das Ziel-Repo
 
@@ -121,7 +124,9 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für den Runner: `node --test runner/main.test.ts` (Node 22.6+, ohne GitHub und Docker).
+Tests für Runner und Job-Image: `node --test runner/*.test.ts image/*.test.mjs` (Node 22.18+, nur git und bash, ohne GitHub, Docker und Tokens). Sie laufen auch bei jedem Pull Request als GitHub-Check (`.github/workflows/regression-tests.yml`, nur Leserechte, keine Secrets); den produktiven Bun-Betrieb deckt dieser Check nicht ab.
+
+**Erneute Versuche:** Ein neuer Lauf übernimmt einen vorhandenen lokalen Job-Branch (`factory/<nummer>`) samt ungepushter Commits und ungesicherter Änderungen, statt ihn auf den Standard-Branch zurückzusetzen. Liegen ungesicherte Änderungen auf einem anderen Branch oder sind lokaler und gepushter Stand auseinandergelaufen, stoppt der Lauf vor dem Agenten, ohne etwas zu verändern, und meldet das im Issue. Jeder Lauf hat eine eigene Lauf-ID; Logs früherer Läufe werden nie als Ergebnis gewertet.
 
 ## Lizenz
 

@@ -21,7 +21,9 @@ writeFileSync(join(work, "agent.raw.jsonl"), "", { mode: 0o600 });
 writeFileSync(join(work, "agent.err"), "", { mode: 0o600 });
 try {
   const command = agentCommand(provider, { prompt: readFileSync(promptPath, "utf8"),
-    playbook: readFileSync(playbookPath, "utf8"), playbookPath, workflowDir, model: process.env.MODEL, effort: process.env.EFFORT });
+    playbook: readFileSync(playbookPath, "utf8"), playbookPath, workflowDir, model: process.env.MODEL,
+    effort: process.env.EFFORT, phaseEffort: process.env.PHASE_EFFORT },
+    (message) => appendFileSync(join(work, "agent.err"), `[factory] ${message}\n`));
   // Gemini-Login: nur die Anmeldedatei in ein frisches ~/.gemini kopieren, nichts aus dem geteilten Verzeichnis übernehmen.
   const geminiCreds = "/factory/gemini-auth/oauth_creds.json";
   if (provider === "gemini" && !process.env.GEMINI_API_KEY && existsSync(geminiCreds)) {
@@ -63,6 +65,8 @@ try {
   appendFileSync(join(work, "agent.err"), redact(String(error)) + "\n");
 }
 const result = collector.finish(exitCode, Date.now() - started);
+// Lauf-ID vom Runner: nur so ordnet er das Ergebnis eindeutig diesem Versuch zu.
+if (process.env.FACTORY_RUN_ID) result.run_id = process.env.FACTORY_RUN_ID;
 writeFileSync(join(work, "agent.jsonl"), redact(JSON.stringify(result)) + "\n", { mode: 0o600 });
 console.log(`[factory] ${provider} beendet (Exit-Code ${exitCode}, Fehler: ${result.is_error})`);
 process.exitCode = result.is_error ? exitCode || 1 : 0;
