@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -931,4 +931,29 @@ test("Normaler Retry (ohne vorige Sicherung) bleibt ein gewöhnlicher Retry", as
   assert.ok(dockerRuns()[0].cmd.includes("sf.mode=retry"));
   const prompt = readFileSync(join(config.dataDir, "jobs", "a__b__7", "prompt.md"), "utf8");
   assert.ok(!prompt.includes("Zuerst nur die Ergebnis-Meldung"));
+});
+
+test("launch hängt wissenDir als /wissen:ro ein und nennt es im Prompt, sonst nicht", async () => {
+  const wissenDir = mkdtempSync(join(tmpdir(), "sf-wissen-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "sf-data-wissen-"));
+  try {
+    calls.length = 0;
+    await launch(cfg({ dataDir, providerOrder: ["claude"], wissenDir }), "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" },
+    });
+    assert.ok(dockerRuns()[0].cmd.includes(`${wissenDir}:/wissen:ro`));
+    const prompt = readFileSync(join(dataDir, "jobs", "a__b__7", "prompt.md"), "utf8");
+    assert.match(prompt, /\/wissen\/07-Entscheidungen\/00-Register\.md/);
+
+    calls.length = 0;
+    await launch(cfg({ dataDir, providerOrder: ["claude"], wissenDir: join(wissenDir, "fehlt") }), "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" },
+    });
+    assert.ok(!dockerRuns()[0].cmd.some((a) => a.includes(":/wissen:ro")));
+    const prompt2 = readFileSync(join(dataDir, "jobs", "a__b__7", "prompt.md"), "utf8");
+    assert.ok(!prompt2.includes("/wissen/07-Entscheidungen/00-Register.md"));
+  } finally {
+    rmSync(wissenDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
 });
