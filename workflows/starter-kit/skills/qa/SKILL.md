@@ -26,6 +26,11 @@ Run the checks from `.factory/setup.json` (and E2E tests if the stack has them).
 ### 2. Test every acceptance criterion
 Start the dev server (`.factory/setup.json` → `dev`) on a free port, test each AK-x and EC-x and mark pass/fail. Test at 375px and 1440px for UI features.
 
+Test like the independent acceptance will:
+- **Measure, don't eyeball.** Criteria with a number (touch target ≥ 44/48 px, max. words, contrast ratio, no line break at 375px, "exactly once") are checked with a Playwright script on **every** affected page and element, not on one example: `getBoundingClientRect()` for sizes, counted words per card, `@axe-core/playwright` (or `npx axe`) for contrast and missing labels. A global CSS fix needs a check of the pages it also touches (e.g. overlays, tours, dialogs at 320/375px).
+- **Vary the inputs.** For detection, parsing, filtering or calculation logic, the examples in the spec are a minimum. Add at least three variants per rule: other wording/synonyms, other formats (with/without prefix, spaces, other TLDs or area codes), boundaries (midnight, seconds, empty, maximum).
+- **Search for leftovers.** For sweeping changes, repeat the repo-wide search from the build inventory (all languages, meta texts, speaker notes, sibling files). Every remaining hit is a bug unless it is explained in `design.md`.
+
 ### 3. Security check (think like an attacker)
 - Can user X see or change user Y's data?
 - Input injection (XSS via text fields, SQL via inputs)

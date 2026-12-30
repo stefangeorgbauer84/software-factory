@@ -22,6 +22,12 @@ If `docs/stack.md` does not exist, derive the stack from the repo (manifests, co
 ## Step 1: Decide What Is Needed
 From `design.md` → "Backend nötig?". Backend means: database, user accounts, server-side logic, API endpoints, multi-user data sync. Local storage only = no backend.
 
+## Step 1b: Inventory for Sweeping Changes
+If an acceptance criterion applies to *all* places of a kind (rename/remove a term, change a number or date, a colour, a word limit, a language, a rule like "no X anywhere"), list **every** place before you change anything:
+- Search the whole repo with variants: other spellings and cases, other languages (DE/EN pages), plural/derived forms, numbers written differently (`15 years`, `2016–2030`, `15 annual rounds`)
+- Include the places people forget: meta descriptions and titles, alt texts, image/graphic labels, speaker notes and scripts, quiz/answer texts, generated and `public/` files, sibling variants (other decks, AI versions, other teams/pages)
+- Write the list (file + what changes there, or why it stays) into the "Umsetzung" notes of `design.md`. Work through it, then repeat the search: zero unexplained hits left
+
 ## Step 2: Backend (only if needed)
 - **Data model as migration files** with the stack's migration tool, never run SQL by hand against a real database. The factory does not touch production data.
 - Access rules on every new table/collection (who may read/write what), e.g. Row Level Security in Postgres
@@ -48,6 +54,7 @@ From `design.md` → "Backend nötig?". Backend means: database, user accounts, 
 
 ## Checklist (before handing over to QA)
 - [ ] Every acceptance criterion from `spec.md` is addressed in code
+- [ ] Sweeping changes: inventory done, final search shows no unexplained leftovers
 - [ ] Existing components reused, no duplicates
 - [ ] Loading, error and empty states exist
 - [ ] Backend (if any): migrations, RLS, validation, auth checks, integration tests

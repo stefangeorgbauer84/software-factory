@@ -68,6 +68,7 @@ Danach beendest du die Arbeit.
    - Skill `qa` → `qa-report.md` im Feature-Ordner (beim Bug: Ergebnis in den PR).
    - Bei sichtbaren Änderungen: Dev-Server starten (`.factory/setup.json` → `dev`), Screenshots mit `factory-screenshot`.
    - Committen, pushen, dann `factory-verify`. Schlägt etwas fehl: zurück zur Umsetzung (maximal drei Runden). Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"`.
+   - **Rot, aber nicht durch deine Änderung?** Prüfe, ob derselbe Check auf dem Standard-Branch im Container auch rot ist (z. B. Node-Version, fehlende Umgebung). Dann behebe die Ursache klein und gezielt auf deinem Branch, ohne Tests abzuschwächen, und nenne das im PR unter „Annahmen". Grüne GitHub-CI ersetzt `factory-verify` nicht.
 4. **Pull Request** gegen den Standard-Branch: `gh pr create --base "$FACTORY_DEFAULT_BRANCH" --head <branch> --title "<Typ>(<PROJ-ID oder #nummer>): <Titel>" --body-file <datei>`
    Der PR-Text enthält in dieser Reihenfolge:
    1. `Closes #<nummer>`
@@ -78,7 +79,7 @@ Danach beendest du die Arbeit.
    6. **Checks** (Inhalt aus `/work/verify.md`)
    7. **Screenshots** (Ausgabe von `factory-screenshot`), falls es sichtbare Änderungen gibt
    8. **Einschätzung**: `Sicher` oder `Bitte genau prüfen` mit Begründung in 1–2 Sätzen
-5. `factory-report built "<Zusammenfassung in 1–2 Sätzen>" --pr <url>` und beenden. Danach prüft ein unabhängiger Agent dein Ergebnis.
+5. **Abschluss in genau dieser Reihenfolge:** letzter Commit → `git push` → `git status` sauber und `git rev-parse HEAD` gleich `git rev-parse origin/<branch>` → `factory-verify` grün auf diesem Commit → PR-Text (Checks-Abschnitt) aktualisieren → `factory-report built "<Zusammenfassung in 1–2 Sätzen>" --pr <url>` und beenden. Ist `factory-verify` rot, meldest du **nie** `built`, sondern `failed` mit Grund. Danach prüft ein unabhängiger Agent dein Ergebnis.
    Der Runner übernimmt `built` nur, wenn `factory-verify` grün war **auf genau dem gepushten Commit** und der PR die Spec nicht verändert. Nach jedem weiteren Commit also erneut `factory-verify`.
 
 **Ehrlich einschätzen:** `Sicher` nur, wenn du gebaut hast, was die Spec verlangt, alle Checks grün sind und du es selbst gesehen hast. Sonst `Bitte genau prüfen` und warum.
