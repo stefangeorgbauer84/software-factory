@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
   agentAuthArgs, availableProviders, effortFor, effortWarnings, explicitProviderFor, modelFor,
-  nextAvailableProvider, providerOf, providerOrderOf, quotaErrorReason, type Provider,
+  nextAvailableProvider, providerOf, providerOrderOf, quotaErrorReason, type Effort, type Phase, type PhaseModelOverride, type Provider,
 } from "./providers.ts";
 import { redact as redactAgentText } from "../image/agent-utils.mjs";
 
@@ -26,6 +26,10 @@ export type Config = {
   providerOrder?: Provider[];
   /** Modell je Anbieter; `model` gilt nur für den Standard-Anbieter. Leer = Vorgabe der CLI. */
   models?: Partial<Record<Provider, string>>;
+  /** Optionales Modell-Override je Phase (`check`, `build`, `accept`), als String oder je Anbieter. */
+  phaseModels?: Partial<Record<Phase, PhaseModelOverride>>;
+  /** Optionales Effort-Level je Phase (`low`, `medium`, `high`, `xhigh`, `max`). */
+  phaseEfforts?: Partial<Record<Phase, Effort>>;
   /** Effort je Anbieter (`low`, `medium`, `high`, `xhigh`, `max`). Nur Claude unterstützt ihn. Leer = Vorgabe der CLI. */
   efforts?: Partial<Record<Provider, string>>;
   codexAuthDir?: string;
@@ -55,7 +59,6 @@ export type Config = {
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; provider?: Provider; model?: string; runId?: string };
-type Phase = "check" | "build" | "accept";
 /** report = erneuter Bau nach einem Lauf ohne Ergebnis-Meldung: zuerst nur das Ergebnis nachfordern (Issue #8) */
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "report";
 const MODES: Mode[] = ["new", "answer", "change-request", "retry", "rework", "report"];
@@ -504,8 +507,8 @@ async function launch(
       setState(cfg, repo, issue.number, rest);
     }
   }
-  const model = modelFor(cfg, provider);
-  const effort = effortFor(cfg, provider);
+  const model = modelFor(cfg, provider, phase);
+  const effort = effortFor(cfg, provider, phase);
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
@@ -536,7 +539,8 @@ async function launch(
     "--label", `sf.provider=${provider}`, "--label", `sf.model=${model}`, "--label", `sf.run=${runId}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${model}`, "-e", `EFFORT=${effort}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `MODEL=${model}`, "-e", `EFFORT=${effort}`, "-e", `PHASE_EFFORT=${cfg.phaseEfforts?.[phase] ? effort : ""}`,
+    "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", `AGENT_PROVIDER=${provider}`, "-e", `FACTORY_RUN_ID=${runId}`, "-e", "GH_TOKEN", ...authArgs,
     "-v", `${dir}:/work`, ...scenarioMount, ...(cfg.wissenDir && existsSync(cfg.wissenDir) ? ["-v", `${cfg.wissenDir}:/wissen:ro`] : []),
     await imageFor(cfg, repo),

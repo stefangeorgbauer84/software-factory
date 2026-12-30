@@ -96,6 +96,27 @@ test("availableProviders listet nur angemeldete Anbieter", () => {
   assert.deepEqual(availableProviders(cfg, { CLAUDE_CODE_OAUTH_TOKEN: "x", GEMINI_API_KEY: "y" }), ["claude", "gemini"]);
 });
 
+test("phaseModels und phaseEfforts überschreiben Modell/Effort phasenabhängig und bleiben rückwärtskompatibel", () => {
+  const cfg = {
+    provider: "claude" as const,
+    model: "opus",
+    models: { codex: "gpt-5.4" },
+    phaseModels: { check: "sonnet", accept: { claude: "sonnet", codex: "gpt-5.4-mini" } },
+    phaseEfforts: { check: "medium" as const, build: "high" as const },
+  };
+  assert.equal(modelFor(cfg, "claude", "check"), "sonnet");
+  assert.equal(modelFor(cfg, "claude", "build"), "opus");
+  assert.equal(modelFor(cfg, "codex", "accept"), "gpt-5.4-mini");
+  assert.equal(modelFor(cfg, "gemini", "accept"), "");
+  assert.equal(effortFor(cfg, "claude", "check"), "medium");
+  assert.equal(effortFor(cfg, "codex", "build"), "high");
+  assert.equal(effortFor(cfg, "claude", "accept"), "");
+  assert.throws(() => effortFor({ phaseEfforts: { build: "turbo" as any } }, "claude", "build"), /Effort-Level/);
+  const withDefault = { ...cfg, efforts: { claude: "low" } };
+  assert.equal(effortFor(withDefault, "claude", "check"), "medium");
+  assert.equal(effortFor(withDefault, "claude", "accept"), "low");
+});
+
 test("providerOrder validiert Reihenfolge, lehnt Duplikate/Unbekannte/Leere ab und bleibt rückwärtskompatibel", () => {
   assert.deepEqual(providerOrderOf({}), ["claude"]);
   assert.deepEqual(providerOrderOf({ provider: "codex" }), ["codex"]);

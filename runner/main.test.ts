@@ -364,6 +364,38 @@ test("launch gibt den Claude-Effort als EFFORT an den Container, andere Anbieter
   assert.ok(dockerRuns()[0].cmd.includes("EFFORT="));
 });
 
+test("launch verbindet Phasen-Overrides mit Anbieter-Fallbacks", async () => {
+  const config = cfg({
+    providerOrder: ["claude", "codex"],
+    efforts: { claude: "low" },
+    phaseEfforts: { check: "high" },
+    phaseModels: { check: { claude: "sonnet", codex: "codex-check" } },
+  });
+  calls.length = 0;
+  await launch(config, "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+    env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" },
+  });
+  assert.ok(dockerRuns()[0].cmd.includes("MODEL=sonnet"));
+  assert.ok(dockerRuns()[0].cmd.includes("EFFORT=high"));
+  assert.ok(dockerRuns()[0].cmd.includes("PHASE_EFFORT=high"));
+
+  calls.length = 0;
+  await launch(config, "a/b", issue([]) as any, "check", "new", undefined, undefined, {
+    env: { CODEX_API_KEY: "tok" },
+  });
+  assert.ok(dockerRuns()[0].cmd.includes("MODEL=codex-check"));
+  assert.ok(dockerRuns()[0].cmd.includes("EFFORT=high"));
+  assert.ok(dockerRuns()[0].cmd.includes("PHASE_EFFORT=high"));
+
+  calls.length = 0;
+  await launch(config, "a/b", issue([]) as any, "build", "new", undefined, undefined, {
+    env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" },
+  });
+  assert.ok(dockerRuns()[0].cmd.includes("MODEL=opus"));
+  assert.ok(dockerRuns()[0].cmd.includes("EFFORT=low"));
+  assert.ok(dockerRuns()[0].cmd.includes("PHASE_EFFORT="));
+});
+
 test("launch überspringt beim Erststart nicht angemeldete Anbieter in providerOrder", async () => {
   const config = cfg({
     providerOrder: ["gemini", "claude", "codex"],

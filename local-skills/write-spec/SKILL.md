@@ -50,6 +50,8 @@ Cover these topics through natural conversation (not as a checklist):
 Use [template.md](template.md). Save to `features/PROJ-X-feature-name/spec.md` (kebab-case folder).
 
 Fill in while the interview is fresh:
+- **Ziel & Kontext (Objective & Intent)** — what concrete change is being built and why it matters for the user
+- **Verifikation** — how the agent should verify its own work (tests, concrete checks, expected outputs or screenshots)
 - **Out of Scope** — everything that came up but was consciously excluded. The factory needs this to know what NOT to build.
 - **Product Decisions** — every scoping or UX decision with its rationale
 - **Open Questions** — anything unresolved, as `- [ ]`
@@ -84,8 +86,10 @@ Nächste freie ID: PROJ-4
 Status of the new feature: `Planned`. Increase "Nächste freie ID".
 
 ## Checklist Before Completion
+- [ ] Objective & Intent (Ziel & Kontext) defined
 - [ ] User stories defined
 - [ ] Every acceptance criterion numbered (AK-x), Given/When/Then, testable
+- [ ] Verification steps documented (tests, checks, or visual evidence)
 - [ ] Edge cases documented (EC-x)
 - [ ] Out of Scope filled in
 - [ ] Product Decisions logged with rationale

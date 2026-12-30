@@ -3,7 +3,14 @@ import { isAbsolute, join } from "node:path";
 
 export const PROVIDERS = ["claude", "codex", "gemini"] as const;
 export type Provider = (typeof PROVIDERS)[number];
+export const PHASES = ["check", "build", "accept"] as const;
+export type Phase = (typeof PHASES)[number];
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+export type PhaseModelOverride = string | Partial<Record<Provider, string>>;
 type ProviderConfig = {
+  phaseModels?: Partial<Record<Phase, PhaseModelOverride>>;
+  phaseEfforts?: Partial<Record<Phase, Effort>>;
   provider?: Provider;
   providerOrder?: readonly Provider[];
   model?: string;
@@ -76,20 +83,29 @@ export function providerFor(cfg: ProviderConfig, issue: { labels: { name: string
   return explicitProviderFor(issue) ?? providerOf(cfg);
 }
 
-/** Modell je Anbieter: `models.<provider>`, sonst `model` für den Standard-Anbieter, sonst die CLI-Vorgabe. */
-export function modelFor(cfg: ProviderConfig, provider: Provider): string {
+/** Modell je Anbieter & optionaler Phase: `phaseModels[phase]` (String oder je Anbieter) schlägt `models.<provider>`,
+ * sonst `model` für den Standard-Anbieter, sonst die CLI-Vorgabe. */
+export function modelFor(cfg: ProviderConfig, provider: Provider, phase?: Phase): string {
+  const phaseOverride = phase ? cfg.phaseModels?.[phase] : undefined;
+  if (typeof phaseOverride === "string") return phaseOverride;
+  if (phaseOverride && typeof phaseOverride === "object" && phaseOverride[provider] !== undefined) {
+    return phaseOverride[provider]!;
+  }
   if (cfg.models?.[provider] !== undefined) return cfg.models[provider]!;
   if (provider === providerOf(cfg) && cfg.model !== undefined) return cfg.model;
   return provider === "claude" ? "opus" : "";
 }
 
-/** Erlaubte Effort-Stufen der Claude CLI (`--effort`). */
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 /** Anbieter, deren CLI `--effort` kennt. */
 const EFFORT_PROVIDERS: readonly Provider[] = ["claude"];
 
-/** Effort je Anbieter aus `efforts.<provider>`. Leer, wenn nicht gesetzt, ungültig oder vom Anbieter nicht unterstützt. */
-export function effortFor(cfg: ProviderConfig, provider: Provider): string {
+/** Phase überschreibt Anbieter-Effort; ohne Eintrag gilt `efforts.<provider>`. */
+export function effortFor(cfg: ProviderConfig, provider: Provider, phase?: Phase): string {
+  const raw = phase ? cfg.phaseEfforts?.[phase] : undefined;
+  if (raw) {
+    if (!EFFORTS.includes(raw)) throw new Error(`Unbekanntes Effort-Level: ${String(raw)}`);
+    return raw;
+  }
   const value = cfg.efforts?.[provider];
   if (!EFFORT_PROVIDERS.includes(provider) || typeof value !== "string") return "";
   return (EFFORTS as readonly string[]).includes(value) ? value : "";
