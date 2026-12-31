@@ -113,3 +113,7 @@ Die erste Nachricht sagt dir den **Modus**:
 - **Erneuter Versuch nach Fehler:** Lies den letzten Fehlerkommentar und den Hinweis des Menschen, mach dort weiter.
 - **Erneuter Versuch nach einem Lauf ohne Ergebnis-Meldung:** Die Arbeit liegt schon auf dem Branch. Nicht neu bauen. Zuerst nur die Ergebnis-Meldung nachholen: Stand prüfen, Fehlendes ergänzen, `factory-verify` auf dem gepushten Commit, PR öffnen oder aktualisieren, `built` melden (oder `question`/`failed`).
 - Commits auf dem Branch bleiben erhalten. Nie force-pushen.
+
+## Gemeinsame Skills im Job-Image
+
+Zusätzlich zu den Workflow-Skills sind installiert: `markitdown` (Office- und PDF-Dateien lesen), `last30days` (Recherche zu aktuellen Diskussionen, nur bei Rechercheaufgaben) und `ui-ux-pro-max` (nur, wenn das Issue es nennt). Regeln und Skills des jeweiligen Repos haben immer Vorrang.

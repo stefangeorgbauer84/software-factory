@@ -40,6 +40,13 @@ RUN curl -fsSL https://claude.ai/install.sh | bash
 # Python-Projekte: uv (verwaltet Python-Versionen und Pakete selbst)
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 ENV PATH=/home/pwuser/.local/bin:$PATH
+# Office- und PDF-Dateien lokal in Markdown umwandeln
+ARG MARKITDOWN_VERSION=0.1.10
+RUN uv tool install "markitdown[docx,pdf,pptx,xlsx]==${MARKITDOWN_VERSION}" && uv cache clean
+# Gemeinsame Skills für alle Repos und Automatisierungen
+COPY --chown=pwuser:pwuser image/skills/ /factory/shared-skills/
+COPY image/install-shared-skills.sh /factory/install-shared-skills.sh
+RUN bash /factory/install-shared-skills.sh /factory/shared-skills
 # IPv4 priorisieren (verhindert Hänger der Gemini CLI auf IPv6-Routen im Container)
 ENV NODE_OPTIONS=--dns-result-order=ipv4first
 
